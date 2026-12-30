@@ -48,7 +48,7 @@ If you prefer a terminal, `python3 firmware/build.py` makes both files in the `f
 ## 4. Add the clock to the builder
 
 1. Choose **Create device**, open **Advanced set up options**, and choose **Import from file**.
-2. Pick the file from step 2.
+2. Pick the file you downloaded in step 2.
 
 ## 5. Install it over USB
 
