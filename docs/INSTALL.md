@@ -9,7 +9,7 @@ Button names are from ESPHome Device Builder 1.30 (December 2026). Other version
 - The [Waveshare ESP32-S3-RLCD-4.2](https://docs.waveshare.com/ESP32-S3-RLCD-4.2) and a USB-C cable that carries data, not only power.
 - Home Assistant OS. On Home Assistant Container, or a slow server, use the
   [desktop version of the builder](https://esphome.io/install/) on a computer and start at step 2.
-- A computer with [Python](https://www.python.org/downloads/) 3.8 or later, and Chrome or Edge.
+- A computer with Chrome or Edge.
 - A 2.4 GHz Wi-Fi network. The board cannot use 5 GHz.
 
 ## 1. Install ESPHome Device Builder
@@ -22,45 +22,33 @@ If you already have it, update it. The clock needs ESPHome **2026.11 or later**.
 ## 2. Make the firmware file
 
 1. On this project's GitHub page, choose **Code > Download ZIP** and unpack it on your computer.
-2. Open a terminal in the unpacked folder and run:
-   ```
-   python3 firmware/build.py
-   ```
-   On Windows, use `py firmware\build.py`.
-3. Two files appear in the `firmware` folder. Pick one:
-   - `rlcd-alarm-clock.yaml` hears you over its own music.
-   - `rlcd-alarm-clock-simple.yaml` has no echo cancelling and fewer parts that can break.
+2. In the unpacked folder, open `docs`, then `index.html`. It opens in your browser.
+3. Choose a version, check your time zone and Home Assistant address, and choose **Download firmware file**.
+   Keep the page open for the next step.
+
+If you prefer a terminal, `python3 firmware/build.py` makes both files in the `firmware` folder. You then set
+`timezone` and `ha_url` under `substitutions:` yourself.
 
 [Why this step exists](../README.md#why-is-there-a-build-step)
 
 ## 3. Add your passwords
 
 1. In the builder, open **Secrets**.
-2. Add these four entries. If `wifi_ssid` and `wifi_password` are already there, keep them.
+2. Add these four entries. The page from step 2 has them ready to copy, with random values already filled in. If `wifi_ssid` and `wifi_password` are already there, keep them.
 
    | Name | Value |
    |---|---|
    | `wifi_ssid` | Your 2.4 GHz network's name |
    | `wifi_password` | Its password |
-   | `bedroom_alarm_clock__encryption_key` | A new random key, from the command below |
+   | `bedroom_alarm_clock__encryption_key` | The random key from the page |
    | `bedroom_alarm_clock__ap_password` | Any password of 8 or more characters. It protects the clock's own hotspot, which appears if it cannot reach your Wi-Fi. |
 
-   To make the key, run this on your computer and copy the line it prints (on Windows, start with `py` instead of `python3`):
-   ```
-   python3 -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"
-   ```
 3. Save.
 
 ## 4. Add the clock to the builder
 
 1. Choose **Create device**, open **Advanced set up options**, and choose **Import from file**.
 2. Pick the file from step 2.
-3. Open the new device's editor and find `substitutions:`. Change these two lines, then **Save**:
-   - `timezone`: yours, such as `"America/New_York"`.
-     [List of names](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones)
-   - `ha_url`: the address you use for Home Assistant at home, such as `"http://homeassistant.local:8123"`.
-
-Leave `music_player` for step 7.
 
 ## 5. Install it over USB
 
@@ -92,7 +80,7 @@ in, let go, and try again. After installing this way, unplug it and plug it in o
 1. Add the clock as a player in Music Assistant, and make sure Music Assistant's integration is in Home Assistant.
 2. In Home Assistant, go to **Settings > Devices & services > Entities** and find the Music Assistant player for the
    clock. It is often `media_player.bedroom_alarm_clock_2`.
-3. If yours is different, put it in `music_player` in the builder, **Save**, and choose
+3. If yours is different, put it in `music_player` (under `substitutions:`) in the builder, **Save**, and choose
    **Install > On the network**.
 
 ## 8. Optional: voice commands and dashboard
@@ -109,9 +97,8 @@ also needs a Music Assistant user named exactly `spotify` that can only use Spot
 
 ## Update it later
 
-1. Download this project again and repeat step 2.
-2. Copy your own `substitutions` values into the new file.
-3. In the builder, replace the old configuration with it, **Save**, and choose **Install > On the network**.
+1. Download this project again and repeat step 2, with your own player name if you changed it. Keep your old secrets.
+2. In the builder, replace the old configuration with it, **Save**, and choose **Install > On the network**.
 
 Your alarms and settings are kept.
 

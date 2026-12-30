@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Make your RLCD alarm clock firmware</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#c9cec9,#15161a);--ink:light-dark(#17181d,#e4e8e3);--panel:light-dark(#e3e7e2,#212329);--line:light-dark(#17181d,#8d938d);--bad:light-dark(#9b1c1c,#ff9c92)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,sans-serif}
+main{max-width:660px;margin:0 auto;padding:32px 16px 64px}h1{font-size:30px;line-height:1.15;margin:0 0 12px}h2{font-size:20px;margin:36px 0 8px}
+p{margin:0 0 14px}a{color:inherit}form,.box{background:var(--panel);border:2px solid var(--line);border-radius:12px;padding:20px}
+label,legend{display:block;font-weight:700;margin:0 0 4px}fieldset{border:0;padding:0;margin:0 0 20px}fieldset label{font-weight:400;display:flex;gap:10px;margin:8px 0}
+.f{margin:0 0 20px}.hint{font-size:15px;margin:4px 0 0}input:not([type=radio]){width:100%;font:inherit;padding:10px 12px;border:2px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+button{font:inherit;font-weight:700;min-height:46px;padding:0 20px;border:0;border-radius:8px;background:var(--ink);color:var(--bg);cursor:pointer}button:disabled{opacity:.5}
+:focus-visible{outline:3px solid #2f7fd6;outline-offset:2px}#msg{margin:14px 0 0;min-height:1.6em;overflow-wrap:anywhere}.bad{color:var(--bad);font-weight:700}
+pre{overflow-x:auto;font:14px/1.6 ui-monospace,monospace;margin:0 0 14px}
+</style></head><body><main>
+<h1>Make your clock's firmware file</h1>
+<p>Fill this in, download the file, and import it into ESPHome Device Builder. What you type stays in your browser.</p>
+<form id="f" novalidate>
+<fieldset><legend>Version</legend>
+<label><input type="radio" name="v" value="rlcd-alarm-clock.yaml" checked><span><b>With echo cancelling.</b> Hears you over its own music.</span></label>
+<label><input type="radio" name="v" value="rlcd-alarm-clock-simple.yaml"><span><b>Simple.</b> No echo cancelling, and fewer parts that can break.</span></label></fieldset>
+<div class="f"><label for="tz">Time zone</label><input id="tz" list="zones" autocomplete="off" spellcheck="false"><datalist id="zones"></datalist></div>
+<div class="f"><label for="ha">Home Assistant address at home</label><input id="ha" type="url" value="http://homeassistant.local:8123" spellcheck="false"></div>
+<div class="f"><label for="mp">Music Assistant player</label><input id="mp" value="media_player.bedroom_alarm_clock_2" spellcheck="false" aria-describedby="mph"><p class="hint" id="mph">Leave this as it is if you're not sure. You can change it later.</p></div>
+<button id="go">Download firmware file</button><p id="msg" role="status"></p></form>
+<h2>Secrets</h2>
+<p>Add these in the builder under <b>Secrets</b>. Put in your own Wi-Fi details there, not here. The two random values were made in your browser just now, and are different each time you open this page.</p>
+<div class="box"><pre id="sec"></pre><button type="button" id="copy">Copy secrets</button></div>
+<h2>Next</h2>
+<p>Carry on from step 3 of the <a href="https://github.com/largen-l/rlcd-alarm-clock/blob/main/docs/INSTALL.md#3-add-your-passwords">install guide</a>.</p>
+<h2>Where the file comes from</h2>
+<p>Your browser downloads the starting file from <a href="https://github.com/JorgenSteen/waveshare_esp_rlcd">Jorgen Steen's project</a>, checks it, and applies the changes from <a href="https://github.com/largen-l/rlcd-alarm-clock">this one</a>. His file has no licence, so it isn't stored here.</p>
+</main>
+<script>
+const RAW='https://raw.githubusercontent.com/',OWN=RAW+'largen-l/rlcd-alarm-clock/main/firmware/',$=i=>document.getElementById(i);
+const lines=t=>t.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n');
+// The same steps as firmware/build.py, which also holds the version and the checksums
+function applyChanges(old,ch){const out=[];let at=0,i=0;while(i<ch.length){const k=ch[i][0],[l,n]=ch[i++].slice(1).split(' ').map(Number);
+  if(k==='d'){out.push(...old.slice(at,l-1));at=l-1+n}else if(k==='a'){out.push(...old.slice(at,l));at=Math.max(at,l);out.push(...ch.slice(i,i+n));i+=n}else throw Error('The list of changes is damaged.')}
+  return out.concat(old.slice(at))}
+async function get(u,what){let r;try{r=await fetch(u,{cache:'no-cache'})}catch{throw Error(`Could not download ${what}. Check your connection and try again.`)}if(!r.ok)throw Error(`Could not download ${what} (error ${r.status}).`);return r.text()}
+async function check(t,want,what){const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));if([...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('')!==want)throw Error(`${what} is not the expected version. If the project was just updated, try again in five minutes.`)}
+async function build(name){const py=await get(OWN+'build.py','the version list'),commit=py.match(/COMMIT = "(\w+)"/)[1],up=py.match(/UPSTREAM_SHA256 = "(\w+)"/)[1];
+  const m=py.match(new RegExp('"'+name.replace(/\./g,'\\.')+'": \\("([\\w.-]+)", "(\\w+)"\\)'));
+  const [a,c]=await Promise.all([get(`${RAW}JorgenSteen/waveshare_esp_rlcd/${commit}/esp-ws-disp-voice.yaml`,"Jorgen Steen's file"),get(OWN+m[1],"this project's changes")]);
+  await check(a,up,"Jorgen Steen's file");const t=applyChanges(lines(a),lines(c)).join('\n')+'\n';await check(t,m[2],'The finished file');return t}
+function setValue(t,key,v){const re=new RegExp(`^(  ${key}: )("[^"]*"|\\S+)`,'m');if(!re.test(t))throw Error(`Could not set ${key}.`);return t.replace(re,(_,a,b)=>a+(b[0]==='"'?`"${v}"`:v))}
+function say(t,bad){$('msg').textContent=t;$('msg').className=bad?'bad':''}
+const rand=n=>crypto.getRandomValues(new Uint8Array(n)),b64=a=>btoa(String.fromCharCode(...a));
+$('sec').textContent=`wifi_ssid: "your network"\nwifi_password: "your password"\nbedroom_alarm_clock__encryption_key: "${b64(rand(32))}"\nbedroom_alarm_clock__ap_password: "${[...rand(6)].map(b=>b.toString(16).padStart(2,'0')).join('')}"`;
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('sec').textContent);$('copy').textContent='Copied'}catch{getSelection().selectAllChildren($('sec'));$('copy').textContent='Selected: copy it now'}};
+$('tz').value=Intl.DateTimeFormat().resolvedOptions().timeZone||'Etc/UTC';
+for(const z of Intl.supportedValuesOf?.('timeZone')||[])$('zones').append(new Option(z,z));
+$('f').onsubmit=async e=>{e.preventDefault();const tz=$('tz').value.trim(),ha=$('ha').value.trim().replace(/\/+$/,''),mp=$('mp').value.trim();
+  let ok=/^[\w+\/-]+$/.test(tz);try{new Intl.DateTimeFormat('en',{timeZone:tz})}catch{ok=false}
+  if(!ok){say('Pick a time zone from the list, such as Europe/London.',1);return $('tz').focus()}
+  if(!/^https?:\/\/[\w.\-\[\]:]+$/.test(ha)){say('The address should look like http://homeassistant.local:8123',1);return $('ha').focus()}
+  if(!/^media_player\.[a-z0-9_]+$/.test(mp)){say('The player should look like media_player.name',1);return $('mp').focus()}
+  const name=new FormData($('f')).get('v');$('go').disabled=true;say('Making your file…');
+  try{let t=await build(name);t=setValue(t,'timezone',tz);t=setValue(t,'ha_url',ha);t=setValue(t,'music_player',mp);
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:'application/yaml'}));a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);say(`Done. ${name} is in your downloads.`)}
+  catch(x){say(x.message||'Something went wrong. Try again.',1)}$('go').disabled=false};
+</script></body></html>

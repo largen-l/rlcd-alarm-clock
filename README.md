@@ -46,7 +46,7 @@ You need:
 
 If you already know ESPHome:
 
-1. Run `python3 firmware/build.py`. It writes two files into `firmware/`. [Why there is a build step](#why-is-there-a-build-step)
+1. Open `docs/index.html` from a downloaded copy to make your file, or run `python3 firmware/build.py`. [Why there is a build step](#why-is-there-a-build-step)
 2. Put [the one you want](#which-file) in your ESPHome folder, and the entries from
    [`secrets.example.yaml`](firmware/secrets.example.yaml) in your `secrets.yaml`.
 3. In `substitutions`, set your time zone, Home Assistant address and Music Assistant player.
@@ -99,7 +99,7 @@ turned down for one 3D printed case. Load either in Music Assistant's equaliser.
 
 The clock began as [Jorgen Steen's ESPHome configuration](https://github.com/JorgenSteen/waveshare_esp_rlcd) for this
 board, and about a fifth of the finished file still matches it. That project has no licence, so this one does not
-redistribute it. `build.py` downloads his file from his repository, at a fixed version, checks it, and applies the
+redistribute it. `build.py`, or the page in `docs/index.html`, downloads his file from his repository, at a fixed version, checks it, and applies the
 changes in `changes.rcs` and `changes-simple.rcs`, which hold line numbers and the lines this
 project adds. A few of his short lines appear there too, because they moved. If he adds an open licence,
 the finished file can go straight in here.
