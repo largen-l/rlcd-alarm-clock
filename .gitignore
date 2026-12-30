@@ -1,0 +1,8 @@
+# Built from upstream plus changes.rcs; see README
+firmware/rlcd-alarm-clock.yaml
+firmware/rlcd-alarm-clock-simple.yaml
+# Never commit real secrets
+secrets.yaml
+.esphome/
+designs/fonts/
+__pycache__/

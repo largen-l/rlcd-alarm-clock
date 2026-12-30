@@ -1,0 +1,34 @@
+alias: Bedroom clock volume by voice
+mode: queued
+triggers:
+  - trigger: conversation
+    id: level
+    command:
+      - "[set|turn] [the] volume [to] (1|2|3|4|5|6|7|8|9|10|one|two|three|four|five|six|seven|eight|nine|ten)"
+  - trigger: conversation
+    id: up
+    command:
+      - "(louder|volume up|turn it up|turn up the volume|turn the volume up)"
+  - trigger: conversation
+    id: down
+    command:
+      - "(quieter|softer|volume down|turn it down|turn down the volume|turn the volume down)"
+actions:
+  - variables:
+      player: media_player.bedroom_alarm_clock   # the ESPHome player
+      words: ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+      last: "{{ trigger.sentence | lower | regex_replace('[^a-z0-9 ]', '') | trim | regex_replace('^.* ', '') }}"
+      current: "{{ state_attr(player, 'volume_level') | float(0.5) }}"
+      new_level: >-
+        {% if trigger.id == 'level' %}{{ (words.index(last) if last in words else last | int(5)) / 10 }}
+        {% elif trigger.id == 'up' %}{{ [current | float + 0.1, 1.0] | min | round(2) }}
+        {% else %}{{ [current | float - 0.1, 0.1] | max | round(2) }}{% endif %}
+  - action: media_player.volume_set
+    target:
+      entity_id: "{{ player }}"
+    data:
+      volume_level: "{{ new_level }}"
+  - set_conversation_response: >-
+      {% set v = (new_level | float * 10) | round | int %}
+      {% if trigger.id == 'up' and v == 10 %}{{ ['Volume 10', "That's 10, the maximum.", 'Full volume, 10.'] | random }}
+      {% else %}{{ ['Volume ' ~ v, 'Okay, ' ~ v, 'Volume is ' ~ v, "That's " ~ v, 'Now at ' ~ v] | random }}{% endif %}

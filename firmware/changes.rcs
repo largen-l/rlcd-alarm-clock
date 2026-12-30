@@ -1,0 +1,1850 @@
+a0 1
+# Version with echo cancelling. Install the first time over USB
+d2 1
+a2 1
+# Waveshare ESP32-S3-RLCD-4.2 — Bedroom alarm clock + voice assistant
+d6 1
+a6 1
+# The alarm runs on the clock itself; Home Assistant only edits its settings
+d10 2
+a11 15
+  name: bedroom-alarm-clock
+  friendly_name: "Bedroom Alarm Clock"
+  min_version: 2026.11.0
+  includes:
+    - <esp_heap_caps.h>
+    - <driver/rtc_io.h>
+    - <esp_sleep.h>
+  on_boot:
+    - priority: 500
+      then:
+        - pcf85063.read_time: board_time
+        # Switch off an old wake-up signal, or the clock could not sleep again
+        - lambda: |-
+            uint8_t control = 0;
+            if (id(board_time).read_byte(0x01, &control)) id(board_time).write_byte(0x01, control & 0x07);
+a14 2
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+d17 2
+a18 7
+    # Speed settings the echo canceller needs, from the same esphome-waveshare-esp32-s3-audio-va project
+    sdkconfig_options:
+      CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB: "y"
+      CONFIG_SPIRAM_RODATA: "y"
+      CONFIG_SPIRAM_FETCH_INSTRUCTIONS: "y"
+      CONFIG_COMPILER_OPTIMIZATION_SIZE: "n"
+      CONFIG_COMPILER_OPTIMIZATION_PERF: "y"
+d27 1
+a27 1
+    wifi: DEBUG   # shows reconnects and access point changes
+a32 1
+    st7305_rlcd: INFO
+d34 1
+a34 2
+# --- Connectivity: API, OTA, WiFi, fallback AP, captive portal ---
+# reboot_timeout 0s: keep running (and keep the alarm) if HA or Wi-Fi goes down
+a35 1
+  reboot_timeout: 0s
+d37 1
+a37 1
+    key: !secret bedroom_alarm_clock__encryption_key
+d41 1
+a41 1
+    encryption:   # uses the api encryption key above
+a43 2
+  power_save_mode: none   # power saving delays downloads
+  reboot_timeout: 0s
+d47 2
+a48 2
+    ssid: "Bedroom Alarm C Fallback Hotspot"
+    password: !secret bedroom_alarm_clock__ap_password
+d51 3
+d60 1
+a60 1
+# --- Global variables: display inversion and alarm state ---
+d65 4
+a68 4
+  - id: alarm_ringing
+    type: bool
+    initial_value: 'false'
+  - id: snooze_until        # time the snooze ends, 0 = not snoozing
+d71 4
+a74 26
+  - id: last_alarm_minute   # stops the alarm firing twice in one minute
+    type: uint32_t
+    initial_value: '0'
+  - id: art_bits            # album cover as black and white dots, 144 x 144
+    type: std::vector<uint8_t>
+  - id: art_big             # the same cover at 216 x 216
+    type: std::vector<uint8_t>
+  - id: music_on            # real music, not a chime or a spoken reply
+    type: bool
+    initial_value: 'false'
+  - id: big_until           # show the large song screen until this time, 0 = not showing
+    type: uint32_t
+    initial_value: '0'
+  - id: timer_ringing       # the sound is a finished timer, not an alarm
+    type: bool
+    initial_value: 'false'
+  - id: timer_left          # seconds on the soonest voice timer, -1 = none
+    type: int
+    initial_value: '-1'
+  - id: timer_count
+    type: int
+    initial_value: '0'
+  - id: key_stopped_alarm   # this KEY press stopped an alarm, so ignore the hold
+    type: bool
+    initial_value: 'false'
+  - id: ring_started_ms
+a77 39
+  - id: next_alarm            # next alarm in minutes from midnight today, -1 = none
+    type: int
+    initial_value: '-1'
+  - id: chip_alarm_at       # when the time chip is set to go off
+    type: uint32_t
+    initial_value: '0'
+  - id: chip_alarm_fired    # the time chip went off
+    type: bool
+    initial_value: 'false'
+  - id: on_power            # plugged in, judged from the battery voltage
+    type: bool
+    initial_value: 'true'
+  - id: old_voltage         # battery voltage up to 10 minutes ago
+    type: float
+    initial_value: '0'
+  - id: voltage_minutes     # readings since then
+    type: int
+    initial_value: '0'
+  - id: low_minutes         # readings in a row with a nearly empty battery
+    type: int
+    initial_value: '0'
+  - id: going_to_sleep      # show the battery saver screen
+    type: bool
+    initial_value: 'false'
+  - id: live                # redraw every second
+    type: bool
+    initial_value: 'false'
+  - id: speaker_busy        # the clock itself is making sound
+    type: bool
+    initial_value: 'false'
+  - id: slot_quiet          # levels of the four audio inputs, for the hardware test
+    type: std::array<float, 4>
+  - id: slot_loud
+    type: std::array<float, 4>
+  - id: longest_stall       # for the 30-second health line in the log
+    type: uint32_t
+  - id: longest_redraw
+    type: uint32_t
+
+d79 1
+a79 4
+  unit_name: "Clock"
+  timezone: "Etc/UTC"   # yours, such as "Europe/London"
+  ha_url: "http://homeassistant.local:8123"
+  music_player: media_player.bedroom_alarm_clock_2   # the Music Assistant player
+d93 6
+d111 1
+a111 2
+    tdm: true   # all four inputs at once: two microphones and a copy of what the speaker plays
+    channel_gains: [30dB, 30dB, 30dB, 0dB]   # mic 1, mic 2, speaker copy, unused
+d113 1
+a113 36
+# --- Echo canceller: removes the clock's own sound from the microphone ---
+# By matt123p (MIT) on Xiph's SpeexDSP (BSD), in Michal Zaniewicz's version for this chip.
+# Slots and sizes come from his esphome-waveshare-esp32-s3-audio-va (MIT), for a board with the same audio chips.
+# Confirmed on this board: slot 0 is a microphone and slot 1 is the copy of the speaker sound.
+aec_speexdsp:
+  id: aec
+  audio_adc: es7210_adc
+  mclk_pin: GPIO16
+  bclk_pin: GPIO9
+  lrclk_pin: GPIO45
+  din_pin: GPIO10
+  dout_pin: GPIO8
+  tdm_slots: 4
+  microphone_slots: [0]   # one microphone: two need more fast memory than is safe here
+  reference_source: analog_slot
+  reference_slot: 1
+  tx_slots: [0, 1]
+  frame_size: 128
+  filter_length: 512
+  noise_suppression: true
+  noise_suppression_level_db: 10
+  echo_suppress_db: 25
+  echo_suppress_active_db: 10
+  agc:
+    enabled: true
+  vad: true
+  playback_gain_db: -12   # headroom for the canceller; the volume settings below make up for it
+  playback_buffer: 1000ms   # rides out short gaps in the music
+  playback_rebuffer: 300ms
+  resampler: false   # its speed measurement is about 1% off on this board and made music play flat
+  meters:
+    id: aec_meters
+  profiling: true
+  diagnostics: true
+
+# --- Speaker: the canceller's output + resampler for announcements ---
+d115 5
+a119 4
+  - platform: aec_speexdsp
+    id: clock_speaker
+    aec_speexdsp_id: aec
+    num_channels: 1
+d121 5
+a125 14
+
+  # Mixes music/voice and the alarm, and turns stereo music into mono
+  - platform: mixer
+    task_stack_in_psram: true
+    id: mixing_speaker
+    output_speaker: clock_speaker
+    num_channels: 1
+    source_speakers:
+      - id: voice_mixer_input
+        timeout: never
+      - id: music_mixer_input
+        timeout: never
+      - id: alarm_mixer_input
+        timeout: never
+a127 1
+    task_stack_in_psram: true
+d129 1
+a129 6
+    output_speaker: voice_mixer_input
+
+  - platform: resampler
+    task_stack_in_psram: true
+    id: music_speaker
+    output_speaker: music_mixer_input
+a135 11
+    # Tested by ear: this speaker starts to crackle at about 82%, so 80% leaves a little margin
+    # The same loudness as 40% to 80% in the simple version
+    volume_min: 49.4%
+    volume_max: 89.4%
+    volume_initial: 60%
+    task_stack_in_psram: true
+    media_pipeline:
+      speaker: music_speaker
+      format: FLAC
+      sample_rate: 16000
+      num_channels: 1
+d147 1
+a147 1
+  - platform: aec_speexdsp
+d149 6
+a154 1
+    aec_speexdsp_id: aec
+d159 1
+a159 1
+  speaker: alarm_mixer_input
+d163 1
+a163 1
+# Wake word detection (on-device "Alexa") -> HA voice assistant -> TTS
+a168 1
+  task_stack_in_psram: true
+d172 1
+a172 1
+    gain_factor: 1
+d175 1
+a175 6
+    - model: alexa
+      probability_cutoff: 90%   # normally 90% for this word; lower hears you more easily but may trigger by mistake
+      # Only listened for while an alarm or timer is ringing
+    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
+      id: stop_word
+      internal: true
+d177 9
+a185 25
+    - if:
+        condition:
+          lambda: 'return id(alarm_ringing);'
+        then:
+          # "Stop" ends it. The wake word snoozes an alarm, or stops a timer
+          - lambda: |-
+              if (wake_word == "Stop") {
+                id(stop_alarm).execute();
+              } else {
+                id(snooze_alarm).execute();
+              }
+        else:
+          - mixer_speaker.apply_ducking:
+              id: music_mixer_input
+              decibel_reduction: 50   # silence music so the mic hears only you
+              duration: 0.05s
+          - logger.log:
+              level: WARN
+              format: "*** WAKE WORD DETECTED ***"
+          - media_player.speaker.play_on_device_media_file:
+              media_file: wake_word_triggered_sound
+              announcement: true
+          - delay: 300ms
+          - voice_assistant.start:
+              wake_word: !lambda return wake_word;
+d193 1
+a193 1
+    gain_factor: 1
+d197 2
+a198 2
+  noise_suppression_level: 0
+  auto_gain: 0dBFS
+d203 1
+a203 4
+    - mixer_speaker.apply_ducking:
+        id: music_mixer_input
+        decibel_reduction: 50
+        duration: 0.05s
+d229 1
+a229 1
+        args: ['code.c_str()', 'message.c_str()']
+a241 26
+  # --- Voice timers ("set a timer for 10 minutes") ---
+  on_timer_tick:
+    - lambda: |-
+        int left = -1, count = 0;
+        for (auto &t : timers) {
+          if (!t.is_active) continue;
+          count++;
+          if (left < 0 || (int) t.seconds_left < left) left = t.seconds_left;
+        }
+        // Redraw once a minute, or every 5 seconds in the last minute
+        auto step = [](int sec) { return sec < 0 ? -1 : sec > 60 ? 1000 + (sec + 59) / 60 : (sec + 4) / 5; };
+        bool redraw = step(left) != step(id(timer_left)) || count != id(timer_count);
+        id(timer_left) = left;
+        id(timer_count) = count;
+        if (redraw && !id(live)) id(my_display).update();
+  on_timer_cancelled:
+    - lambda: 'id(timer_left) = -1; id(timer_count) = 0;'
+    - component.update: my_display
+  on_timer_finished:
+    - lambda: |-
+        id(timer_left) = -1;
+        id(timer_count) = 0;
+        if (!id(alarm_ringing)) {
+          id(timer_ringing) = true;
+          id(ring_alarm).execute();
+        }
+d246 1
+a246 7
+    # In case power was lost while ringing, which would leave "Stop" switched on
+    - if:
+        condition:
+          lambda: 'return !id(alarm_ringing);'
+        then:
+          - micro_wake_word.disable_model: stop_word
+    - script.execute: start_wake_word
+d264 1
+a264 8
+  # Pinned, so the code cannot change without you choosing it
+  - source:
+      type: git
+      url: https://github.com/MichalZaniewicz/esphome-aec
+      ref: 3b167408851baa67b6f1f939bcfd6b94411cd285
+      path: src/esphome
+    components: [aec_speexdsp]
+  - source: github://kylehase/ESPHome-ST7305-RLCD@5a3e9456c94e2eb85280c24e6c2e18b1f7e03406
+d266 1
+a266 1
+    refresh: 7d
+d268 1
+a268 1
+# --- Time: Home Assistant first, internet time as a backup ---
+a271 168
+    timezone: ${timezone}
+    on_time_sync:
+      - pcf85063.write_time:
+          id: board_time
+      - component.update: my_display
+    on_time:
+      - seconds: 0
+        then:
+          - component.update: my_display
+          - script.execute: set_chip_alarm
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone}
+    on_time_sync:
+      - pcf85063.write_time:
+          id: board_time
+      - component.update: my_display
+  # Time chip on the board. Read once at startup, then set again after every sync,
+  # so the clock knows the time before WiFi is up. The small RTC battery keeps it
+  # running while the clock has no power.
+  - platform: pcf85063
+    id: board_time
+    i2c_id: bus_a
+    timezone: ${timezone}
+    update_interval: never
+    on_time_sync:
+      - logger.log: "Time restored from the time chip"
+      - component.update: my_display
+
+# =============================================================================
+# ALARM SETTINGS (all appear in Home Assistant)
+# =============================================================================
+datetime:
+  - platform: template
+    id: alarm_time
+    type: time
+    name: "Alarm Time"
+    icon: mdi:alarm
+    optimistic: true
+    restore_value: true
+    initial_value: "07:00:00"
+    on_value:
+      - component.update: my_display
+  - platform: template
+    id: once_time
+    type: time
+    name: "One-time Alarm Time"
+    icon: mdi:alarm-plus
+    optimistic: true
+    restore_value: true
+    initial_value: "08:00:00"
+    on_value:
+      - component.update: my_display
+
+select:
+  - platform: template
+    id: alarm_days
+    name: "Alarm Days"
+    icon: mdi:calendar-week
+    optimistic: true
+    restore_value: true
+    options:
+      - "Every day"
+      - "Weekdays"
+      - "Weekends"
+    initial_option: "Weekdays"
+    on_value:
+      - component.update: my_display
+
+  - platform: template
+    id: clock_style
+    name: "Clock Style"
+    icon: mdi:palette-outline
+    optimistic: true
+    restore_value: true
+    options:   # keep this order: the screen code goes by position
+      - "Bedside radio"
+      - "Digital watch"
+      - "Old desktop"
+      - "Sunset drive"
+    initial_option: "Bedside radio"
+    on_value:
+      - component.update: my_display
+
+# Alarm, snooze and safety cut-off, checked every second
+interval:
+  # Health and memory lines in the log: the smallest number should stay above about 15000
+  - interval: 5s
+    then:
+      - lambda: |-
+          // How loud the microphone hears the music. Near 0 means the speaker is overloading it
+          if (!id(speaker_busy)) return;
+          auto db = [](float rms) { return (int) roundf(20 * log10f(std::max(rms, 1.0f) / 32768.0f)); };
+          ESP_LOGI("levels", "Microphone 1: %d dB, microphone 2: %d dB, speaker copy: %d dB", db(id(aec_meters).get_slot_rms(0)),
+                   db(id(aec_meters).get_slot_rms(2)), db(id(aec_meters).get_slot_rms(1)));
+  - interval: 50ms
+    then:
+      - lambda: |-
+          static uint32_t last = 0;
+          uint32_t now = millis();
+          if (last != 0) id(longest_stall) = std::max(id(longest_stall), now - last);
+          last = now;
+  - interval: 30s
+    then:
+      - lambda: |-
+          ESP_LOGI("health", "Wi-Fi signal: %d dBm (access point %02X:%02X), longest stall: %u ms, longest redraw: %u ms",
+                   (int) wifi::global_wifi_component->wifi_rssi(), wifi::global_wifi_component->wifi_bssid()[4], wifi::global_wifi_component->wifi_bssid()[5], (unsigned) id(longest_stall), (unsigned) id(longest_redraw));
+          id(longest_stall) = id(longest_redraw) = 0;
+          ESP_LOGI("memory", "Fast memory free: %u, lowest so far: %u, largest piece: %u",
+                   (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                   (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  - interval: 1s
+    then:
+      - script.execute: check_alarm
+      - lambda: |-
+          auto now = id(homeassistant_time).now();
+          if (id(snooze_until) > 0 && now.is_valid() && (uint32_t) now.timestamp >= id(snooze_until)) {
+            id(snooze_until) = 0;
+            id(start_alarm).execute();
+          }
+          // Shrink the large song screen again
+          if (id(big_until) > 0 && (int32_t) (millis() - id(big_until)) >= 0) {
+            id(big_until) = 0;
+            id(my_display).update();
+          }
+          // Give up after 15 minutes of ringing (5 for a timer)
+          if (id(alarm_ringing) && millis() - id(ring_started_ms) > (id(timer_ringing) ? 5UL : 15UL) * 60UL * 1000UL) {
+            id(stop_alarm).execute();
+          }
+          auto playing = id(speaker_media_player).state;
+          id(speaker_busy) = id(alarm_ringing) || playing == media_player::MEDIA_PLAYER_STATE_PLAYING ||
+                             playing == media_player::MEDIA_PLAYER_STATE_ANNOUNCING;
+          // Plugged in: redraw every second. On battery: once a minute, with the screen in its low-power mode
+          bool want_live = id(on_power) && id(live_screen).state && !id(speaker_busy);
+          if (want_live || id(live)) {
+            id(live) = want_live;
+            uint32_t began = millis();
+            id(my_display).update();
+            id(longest_redraw) = std::max(id(longest_redraw), millis() - began);
+          }
+          // Every redraw leaves the screen in its fast mode, so on battery switch it back
+          if (!id(on_power)) id(my_display).low_power_mode();
+
+  # Is music playing? Replies and chimes do not count, but music underneath them still does
+  - interval: 200ms
+    then:
+      - lambda: |-
+          auto now_doing = id(speaker_media_player).state;
+          bool on = now_doing == media_player::MEDIA_PLAYER_STATE_PLAYING ||
+                    (now_doing == media_player::MEDIA_PLAYER_STATE_ANNOUNCING && id(music_on));
+          if (on == id(music_on)) return;
+          id(music_on) = on;
+          if (on) id(big_until) = millis() + 12000;
+          id(my_display).update();
+
+# Lets the clock switch itself off when the battery is nearly empty, and wake for the alarm.
+# Woken by the time chip's alarm (GPIO15), the KEY button (GPIO18), or its own timer as a backup.
+deep_sleep:
+  id: sleeper
+  esp32_ext1_wakeup:
+    pins:
+      - pin:
+          number: GPIO15
+          allow_other_uses: true
+      - pin:
+          number: GPIO18
+          allow_other_uses: true
+    mode: ANY_LOW
+d279 1
+a279 1
+# --- Battery monitoring (only meaningful with an 18650 fitted) ---
+a283 1
+    entity_category: diagnostic
+a291 17
+    # The board cannot tell the firmware whether it is plugged in, so work it out from the voltage:
+    # full or rising means plugged in, falling means running on the battery
+    on_value:
+      - lambda: |-
+          if (id(voltage_minutes) == 0) id(old_voltage) = x;
+          float change = x - id(old_voltage);
+          if (x >= 4.12f || change > 0.012f) {
+            id(on_power) = true;
+          } else if (change < -0.012f || x < 3.6f) {
+            id(on_power) = false;
+          }
+          if (++id(voltage_minutes) > 10) {
+            id(old_voltage) = x;
+            id(voltage_minutes) = 1;
+          }
+          id(low_minutes) = x > 2.8f && x < 3.40f && !id(on_power) ? id(low_minutes) + 1 : 0;
+      - script.execute: battery_check
+a296 1
+    entity_category: diagnostic
+d305 28
+a339 4
+      # The board warms its own sensor, by an amount that changes with charging and screen use.
+      # Set "Temperature Correction" in Home Assistant until this matches a good thermometer
+      filters:
+        - lambda: 'return x + (std::isnan(id(temp_fix).state) ? -14.5f : id(temp_fix).state) * 5 / 9;'
+a360 5
+  - platform: template
+    id: hardware_result
+    name: "Hardware Test Result"
+    icon: mdi:clipboard-check-outline
+    entity_category: diagnostic
+a366 36
+    on_value:
+      - component.update: my_display
+
+  # --- What Music Assistant is playing ---
+  - platform: homeassistant
+    id: music_state
+    entity_id: ${music_player}
+    on_value:
+      - component.update: my_display
+  - platform: homeassistant
+    id: music_title
+    entity_id: ${music_player}
+    attribute: media_title
+    on_value:
+      - lambda: 'if (!x.empty() && id(music_on)) id(big_until) = millis() + 12000;'
+      - component.update: my_display
+  - platform: homeassistant
+    id: music_artist
+    entity_id: ${music_player}
+    attribute: media_artist
+    on_value:
+      - component.update: my_display
+  - platform: homeassistant
+    id: music_art
+    entity_id: ${music_player}
+    attribute: entity_picture
+    on_value:
+      - lambda: |-
+          id(art_bits).clear();
+          id(art_big).clear();
+          std::string url = x;
+          if (!url.empty() && url[0] == '/') url = "${ha_url}" + url;
+          if (url.rfind("http", 0) == 0) {
+            id(album_art).set_url(url);
+            id(album_art).update();
+          }
+d377 2
+a378 139
+# --- Album cover download ---
+http_request:
+  timeout: 10s
+  useragent: esphome-bedroom-clock
+
+image:
+  - platform: online_image
+    id: album_art
+    url: "${ha_url}/static/icons/favicon-192x192.png"
+    format: AUTO
+    type: RGB
+    resize: 216x216
+    update_interval: never
+    on_download_finished:
+      - lambda: |-
+          // Adjust the cover to suit a black and white screen, then turn it into dots at two sizes
+          int w = id(album_art).get_width(), h = id(album_art).get_height();
+          if (w <= 0 || h <= 0) return;
+          // The big buffers must live in the extra memory (PSRAM): the built-in memory is too small
+          const int T = 6, BIG = 216 * 216;
+          RAMAllocator<uint8_t> ram;
+          size_t need = w * h + T * T * 256 + BIG + BIG * sizeof(int16_t) + 512 * sizeof(int);
+          std::unique_ptr<uint8_t, void (*)(void *)> memory(ram.allocate(need), free);
+          if (memory == nullptr) {
+            ESP_LOGW("art", "Not enough memory for the album cover");
+            return;
+          }
+          int *hist = (int *) memory.get();
+          int *bins = hist + 256;
+          int16_t *p = (int16_t *) (bins + 256);
+          uint8_t *s = (uint8_t *) (p + BIG);
+          uint8_t *lut = s + BIG;
+          uint8_t *g = lut + T * T * 256;
+          memset(hist, 0, 256 * sizeof(int));
+          for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+              Color c = id(album_art).get_pixel(x, y);
+              // Mix in the weakest colour channel, so pastels and strong colours stand out from white
+              int lum = (c.r * 77 + c.g * 150 + c.b * 29) >> 8;
+              int low = std::min(c.r, std::min(c.g, c.b));
+              int v = (lum * 13 + low * 7) / 20;
+              g[y * w + x] = v;
+              hist[v]++;
+            }
+          // 1. Stretch so the darkest and lightest 1.5% become black and white
+          int lo = 0, hi = 255;
+          int cut = w * h * 15 / 1000, sum = 0;
+          while (lo < 254 && (sum += hist[lo]) < cut) lo++;
+          sum = 0;
+          while (hi > 1 && (sum += hist[hi]) < cut) hi--;
+          if (hi - lo < 48) {  // nearly flat picture: do not blow up noise
+            int mid = (hi + lo) / 2;
+            lo = std::max(0, mid - 24);
+            hi = std::min(255, lo + 48);
+          }
+          for (int i = 0; i < w * h; i++) g[i] = std::max(0, std::min(255, (g[i] - lo) * 255 / (hi - lo)));
+          // 2. Local contrast: equalise in 6 x 6 tiles with a limit, and blend half of it in
+          for (int ty = 0; ty < T; ty++)
+            for (int tx = 0; tx < T; tx++) {
+              int x0 = tx * w / T, x1 = (tx + 1) * w / T, y0 = ty * h / T, y1 = (ty + 1) * h / T;
+              int count = std::max(1, (x1 - x0) * (y1 - y0));
+              memset(bins, 0, 256 * sizeof(int));
+              for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++) bins[g[y * w + x]]++;
+              int limit = std::max(1, count * 3 / 256), extra = 0;
+              for (int i = 0; i < 256; i++)
+                if (bins[i] > limit) {
+                  extra += bins[i] - limit;
+                  bins[i] = limit;
+                }
+              float run = 0;
+              for (int i = 0; i < 256; i++) {
+                run += bins[i] + extra / 256.0f;
+                lut[(ty * T + tx) * 256 + i] = std::min(255.0f, run * 255.0f / count);
+              }
+            }
+          for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+              float fx = std::max(0.0f, std::min(T - 1.0f, (x + 0.5f) * T / w - 0.5f));
+              float fy = std::max(0.0f, std::min(T - 1.0f, (y + 0.5f) * T / h - 0.5f));
+              int ax = std::min(T - 2, (int) fx), ay = std::min(T - 2, (int) fy);
+              fx -= ax;
+              fy -= ay;
+              int v = g[y * w + x];
+              auto at = [&](int tx, int ty) { return (float) lut[(ty * T + tx) * 256 + v]; };
+              float local = (at(ax, ay) * (1 - fx) + at(ax + 1, ay) * fx) * (1 - fy) +
+                            (at(ax, ay + 1) * (1 - fx) + at(ax + 1, ay + 1) * fx) * fy;
+              g[y * w + x] = (uint8_t) ((v + local) / 2);
+            }
+          // 3. Shrink, sharpen and turn into dots
+          auto dither = [&](int n) {
+            int longest = std::max(w, h);
+            int dw = std::min(n, w * n / longest), dh = std::min(n, h * n / longest);
+            int ox = (n - dw) / 2, oy = (n - dh) / 2;
+            for (int y = 0; y < dh; y++) {
+              int y0 = y * h / dh, y1 = std::max(y0 + 1, (y + 1) * h / dh);
+              for (int x = 0; x < dw; x++) {
+                int x0 = x * w / dw, x1 = std::max(x0 + 1, (x + 1) * w / dw), total = 0;
+                for (int sy = y0; sy < y1; sy++)
+                  for (int sx = x0; sx < x1; sx++) total += g[sy * w + sx];
+                s[y * dw + x] = total / ((x1 - x0) * (y1 - y0));
+              }
+            }
+            for (int y = 0; y < dh; y++)
+              for (int x = 0; x < dw; x++) {
+                int total = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                  for (int dx = -1; dx <= 1; dx++)
+                    total += s[std::max(0, std::min(dh - 1, y + dy)) * dw + std::max(0, std::min(dw - 1, x + dx))];
+                int v = s[y * dw + x];
+                v += v - total / 9;
+                p[y * dw + x] = v < 18 ? 0 : v > 237 ? 255 : v;  // keep near-black and near-white clean
+              }
+            // Atkinson dithering: crisper than the usual kind, with cleaner darks and lights
+            std::vector<uint8_t> bits(n * n / 8, 0);
+            for (int y = 0; y < dh; y++)
+              for (int x = 0; x < dw; x++) {
+                int v = p[y * dw + x];
+                bool dark = v < 128;
+                int err = (v - (dark ? 0 : 255)) / 8;
+                if (dark) bits[((y + oy) * n + x + ox) / 8] |= 0x80 >> ((x + ox) % 8);
+                const int8_t spread[6][2] = {{1, 0}, {2, 0}, {-1, 1}, {0, 1}, {1, 1}, {0, 2}};
+                for (auto &m : spread) {
+                  int nx = x + m[0], ny = y + m[1];
+                  if (nx >= 0 && nx < dw && ny < dh) p[ny * dw + nx] += err;
+                }
+              }
+            return bits;
+          };
+          id(art_bits) = dither(144);
+          id(art_big) = dither(216);
+          id(album_art).release();
+      - component.update: my_display
+    on_error:
+      - logger.log:
+          level: WARN
+          format: "Could not load the album cover"
+
+# --- Fonts: Inter (Google Fonts) for text, Material Design Icons for icons ---
+d380 3
+a382 17
+  # Seven-segment digits (DSEG, open font licence). "!" is an empty digit
+  - file: "https://cdn.jsdelivr.net/npm/dseg@0.46.0/fonts/DSEG7-Classic/DSEG7Classic-Bold.ttf"
+    id: seg_big
+    size: 104
+    glyphs: "0123456789:-! "
+  - file: "https://cdn.jsdelivr.net/npm/dseg@0.46.0/fonts/DSEG7-Classic/DSEG7Classic-Bold.ttf"
+    id: seg_mid
+    size: 62
+    glyphs: "0123456789:-! "
+  - file: "https://cdn.jsdelivr.net/npm/dseg@0.46.0/fonts/DSEG7-Classic/DSEG7Classic-Bold.ttf"
+    id: seg_small
+    size: 34
+    glyphs: "0123456789:-! "
+  - file: "gfonts://Inter@700"
+    id: tiny
+    size: 13
+    glyphs: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789°-: "
+d385 1
+a385 1
+    size: 32
+d389 3
+a391 6
+  - file: "gfonts://Inter@900"
+    id: song_font
+    size: 27
+  - file: "gfonts://Inter@400"
+    id: small_light
+    size: 22
+d393 3
+a395 37
+  # Digital watch, Old desktop and Sunset drive looks
+  - file: "gfonts://Inter@900"
+    id: watch_font
+    size: 15
+    glyphs: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-+!.,°/ "
+  - file: "gfonts://VT323@400"
+    id: desk_big
+    size: 160
+    glyphs: "0123456789:- "
+  - file: "gfonts://VT323@400"
+    id: desk_mid
+    size: 48
+    glyphs: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-+!.,°/ "
+  - file: "gfonts://Silkscreen@700"
+    id: desk_font
+    size: 16
+    glyphs: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:-+!.,° "
+  - file: "gfonts://Unbounded@900"
+    id: drive_big
+    size: 74
+    glyphs: "0123456789:- "
+  - file: "gfonts://Unbounded@900"
+    id: drive_mid
+    size: 40
+    glyphs: "0123456789:- "
+  - file: "gfonts://Unbounded@700"
+    id: drive_font
+    size: 21
+    glyphs: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-+!.,°/ "
+  - file: "gfonts://Unbounded@700"
+    id: drive_small
+    size: 16
+    glyphs: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-+!.,°/ "
+
+  - file: 'https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/fonts/materialdesignicons-webfont.ttf'
+    id: icons
+    size: 34
+d397 8
+a404 6
+      - "\U000F0020" # mdi-alarm
+      - "\U000F0023" # mdi-alarm-off
+      - "\U000F068E" # mdi-alarm-snooze
+      - "\U000F036D" # mdi-microphone-off
+      - "\U000F05AA" # mdi-wifi-off
+      - "\U000F075A" # mdi-music
+d406 9
+a414 31
+# =============================================================================
+# SCRIPTS
+# =============================================================================
+script:
+  # Find whichever alarm rings next, in minutes counted from midnight today
+  - id: find_next_alarm
+    then:
+      - lambda: |-
+          id(next_alarm) = -1;
+          auto now = id(homeassistant_time).now();
+          if (!now.is_valid()) return;
+          int now_min = now.hour * 60 + now.minute;
+          if (id(alarm_enabled).state) {
+            auto days = id(alarm_days).active_index().value_or(0);
+            int skips = id(skip_next).state ? 1 : 0;
+            for (int d = 0; d < 15; d++) {
+              int dow = (now.day_of_week - 1 + d) % 7;  // 0 = Sunday
+              bool weekend = dow == 0 || dow == 6;
+              if ((days == 1 && weekend) || (days == 2 && !weekend)) continue;
+              int at = d * 1440 + id(alarm_time).hour * 60 + id(alarm_time).minute;
+              if (at <= now_min) continue;
+              if (skips-- > 0) continue;
+              id(next_alarm) = at;
+              break;
+            }
+          }
+          if (id(once_enabled).state) {
+            int at = id(once_time).hour * 60 + id(once_time).minute;
+            if (at <= now_min) at += 1440;
+            if (id(next_alarm) < 0 || at < id(next_alarm)) id(next_alarm) = at;
+          }
+d416 2
+a417 125
+  # Set the time chip to go off one minute before the next alarm. It wakes the clock if it is asleep
+  - id: set_chip_alarm
+    then:
+      - script.execute: find_next_alarm
+      - lambda: |-
+          auto now = id(homeassistant_time).now();
+          if (!now.is_valid() || id(chip_alarm_at) == 1) return;
+          uint32_t at = 0;
+          if (id(snooze_until) > 0) {
+            at = id(snooze_until) - 60;
+          } else if (id(next_alarm) >= 0) {
+            at = now.timestamp - now.hour * 3600 - now.minute * 60 - now.second + id(next_alarm) * 60;
+            // Put it right if the clocks change before then
+            auto check = ESPTime::from_epoch_local(at);
+            int off = id(next_alarm) % 1440 - (check.hour * 60 + check.minute);
+            if (off > 720) off -= 1440;
+            if (off < -720) off += 1440;
+            at += off * 60 - 60;
+          }
+          if (at == id(chip_alarm_at) || (at > 0 && at < (uint32_t) now.timestamp + 5)) return;
+          auto bcd = [](int v) { return (uint8_t) (v / 10 * 16 + v % 10); };
+          uint8_t control = 0;
+          bool ok = id(board_time).read_byte(0x01, &control);
+          if (at > 0) {
+            auto t = ESPTime::from_epoch_utc(at);  // the chip runs on UTC
+            uint8_t when[5] = {bcd(t.second), bcd(t.minute), bcd(t.hour), bcd(t.day_of_month), 0x80};
+            ok = ok && id(board_time).write_bytes(0x0B, when, 5);
+          }
+          // Clear an old alarm, and switch the wake-up signal on or off
+          ok = ok && id(board_time).write_byte(0x01, (control & 0x07) | (at > 0 ? 0x80 : 0));
+          if (!ok) {
+            id(chip_alarm_at) = 0;
+            ESP_LOGW("chip", "Could not set the time chip's alarm");
+            return;
+          }
+          id(chip_alarm_at) = at;
+          auto t = ESPTime::from_epoch_local(at);
+          if (at > 0) ESP_LOGI("chip", "Time chip alarm set for day %d at %d:%02d", t.day_of_month, t.hour, t.minute);
+
+  # Nearly empty battery and no power: sleep, and let the time chip wake the clock for the alarm
+  - id: battery_check
+    then:
+      - script.execute: set_chip_alarm
+      - if:
+          condition:
+            lambda: |-
+              auto now = id(homeassistant_time).now();
+              if (!id(battery_saver).state || id(low_minutes) < 5 || !now.is_valid()) return false;
+              if (id(alarm_ringing) || id(speaker_busy) || id(timer_left) >= 0 || id(snooze_until) > 0) return false;
+              // Stay up if the alarm is close, or if a wake-up signal is already on (it would wake straight away)
+              if (id(chip_alarm_at) > 0 && id(chip_alarm_at) < (uint32_t) now.timestamp + 300) return false;
+              // Never sleep if an alarm is close or the time chip could not be set for it
+              if (id(next_alarm) >= 0) {
+                int away = id(next_alarm) * 60 - (now.hour * 3600 + now.minute * 60 + now.second);
+                if (away < 360 || id(chip_alarm_at) == 0) return false;
+              }
+              return !id(chip_int).state && !id(button_key).state;
+          then:
+            - logger.log:
+                level: WARN
+                format: "Battery nearly empty: sleeping until the alarm"
+            - lambda: 'id(going_to_sleep) = true;'
+            - component.update: my_display
+            - delay: 2s
+            # An alarm may have started ringing in the meantime
+            - if:
+                condition:
+                  lambda: 'return id(alarm_ringing) || id(speaker_busy);'
+                then:
+                  - lambda: 'id(going_to_sleep) = false; id(my_display).update();'
+                  - script.stop: battery_check
+            - lambda: |-
+                for (auto pin : {GPIO_NUM_15, GPIO_NUM_18}) {
+                  rtc_gpio_pulldown_dis(pin);
+                  rtc_gpio_pullup_en(pin);
+                }
+                esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+            - deep_sleep.enter:
+                id: sleeper
+                # Also wake by itself: every hour, to see if the power is back, and well before the alarm
+                sleep_duration: !lambda |-
+                  uint32_t seconds = 3600;
+                  uint32_t now = id(homeassistant_time).now().timestamp;
+                  if (id(chip_alarm_at) > now) seconds = std::min(seconds, (id(chip_alarm_at) - now) * 9 / 10);
+                  return seconds * 1000;
+
+  # Checks both microphones and the time chip's alarm. The result shows in Home Assistant
+  - id: hardware_test
+    mode: single
+    then:
+      - lambda: |-
+          id(hardware_result).publish_state("Testing... stay quiet");
+          for (int i = 0; i < 4; i++) id(slot_quiet)[i] = id(aec_meters).get_slot_rms(i);
+          id(chip_alarm_fired) = false;
+          id(chip_alarm_at) = 1;  // 1 = test running
+          // Go off at a certain second, a few seconds from now
+          int sec = (id(homeassistant_time).utcnow().second + 4) % 60;
+          uint8_t when[5] = {(uint8_t) (sec / 10 * 16 + sec % 10), 0x80, 0x80, 0x80, 0x80};
+          uint8_t control = 0;
+          id(board_time).read_byte(0x01, &control);
+          id(board_time).write_byte(0x01, control & 0x07);
+          id(board_time).write_bytes(0x0B, when, 5);
+          id(board_time).write_byte(0x01, (control & 0x07) | 0x80);
+      # Play a tone to see which input hears the speaker directly
+      - rtttl.play:
+          rtttl: 'test:d=2,o=6,b=60:c,p'
+      - delay: 1s
+      - lambda: 'for (int i = 0; i < 4; i++) id(slot_loud)[i] = id(aec_meters).get_slot_rms(i);'
+      - delay: 3s
+      - wait_until:
+          condition:
+            lambda: 'return id(chip_alarm_fired);'
+          timeout: 6s
+      - lambda: |-
+          char text[160];
+          auto db = [](float rms) { return (int) roundf(20 * log10f(std::max(rms, 1.0f) / 32768.0f)); };
+          auto &q = id(slot_quiet);
+          auto &l = id(slot_loud);
+          snprintf(text, sizeof(text), "Inputs quiet/tone in dB: %d/%d, %d/%d, %d/%d, %d/%d. Time chip alarm: %s", db(q[0]), db(l[0]),
+                   db(q[1]), db(l[1]), db(q[2]), db(l[2]), db(q[3]), db(l[3]), id(chip_alarm_fired) ? "works" : "NO SIGNAL");
+          ESP_LOGI("test", "%s", text);
+          id(hardware_result).publish_state(text);
+          id(chip_alarm_at) = 2;  // so that the real alarm is set again
+      - script.execute: set_chip_alarm
+
+a420 12
+
+  # Listen for wake words unless muted
+  - id: start_wake_word
+    then:
+      - if:
+          condition:
+            and:
+              - switch.is_off: mute_switch
+              - switch.is_on: use_wake_word_switch
+          then:
+            - micro_wake_word.start:
+
+a421 1
+    mode: restart
+a423 1
+      # Let the spoken reply finish, but do not wait for a whole song
+d425 6
+a430 8
+          condition:
+            not:
+              media_player.is_announcing:
+          timeout: 15s
+      - mixer_speaker.apply_ducking:
+          id: music_mixer_input
+          decibel_reduction: 0
+          duration: 1s
+d432 1
+a432 124
+      - script.execute: start_wake_word
+
+  # Runs every second
+  - id: check_alarm
+    then:
+      - lambda: |-
+          auto now = id(homeassistant_time).now();
+          if (!now.is_valid()) return;
+          uint32_t this_minute = (uint32_t) now.timestamp / 60;
+          if (id(last_alarm_minute) == this_minute) return;
+
+          // Regular alarm: 0 every day, 1 weekdays, 2 weekends
+          bool weekend = now.day_of_week == 1 || now.day_of_week == 7;
+          auto days = id(alarm_days).active_index().value_or(0);
+          bool regular = id(alarm_enabled).state && now.hour == id(alarm_time).hour && now.minute == id(alarm_time).minute &&
+                         !(days == 1 && weekend) && !(days == 2 && !weekend);
+          // One-time alarm: next time the clock reaches it, then it switches off
+          bool once = id(once_enabled).state && now.hour == id(once_time).hour && now.minute == id(once_time).minute;
+          if (!regular && !once) return;
+
+          id(last_alarm_minute) = this_minute;
+          if (once) id(once_enabled).turn_off();
+          if (regular && id(skip_next).state) {
+            id(skip_next).turn_off();
+            regular = false;
+          }
+          if (regular || once) {
+            id(snooze_until) = 0;
+            id(start_alarm).execute();
+          }
+
+  # Ring as an alarm, taking over from a timer if one is already sounding
+  - id: start_alarm
+    then:
+      - lambda: |-
+          bool timer_was_ringing = id(alarm_ringing) && id(timer_ringing);
+          id(timer_ringing) = false;
+          if (timer_was_ringing) {
+            id(ring_started_ms) = millis();
+            id(my_display).update();
+          } else if (!id(alarm_ringing)) {
+            id(ring_alarm).execute();
+          }
+
+  # Starts quietly and gets louder up to the Alarm Volume setting
+  - id: ring_alarm
+    mode: single
+    then:
+      - lambda: |-
+          id(alarm_ringing) = true;
+          id(ring_started_ms) = millis();
+          id(ringing_sensor).publish_state(true);
+          id(test_buzzer).stop();
+      - switch.turn_on: speaker_enable
+      - micro_wake_word.enable_model: stop_word
+      - voice_assistant.stop:
+      # Cut off any music so the alarm always gets the speaker
+      - media_player.stop:
+          id: speaker_media_player
+          announcement: true
+      - media_player.stop:
+          id: speaker_media_player
+      - component.update: my_display
+      - delay: 1s
+      - script.execute: start_wake_word
+      - while:
+          condition:
+            lambda: 'return id(alarm_ringing);'
+          then:
+            - lambda: |-
+                float target = id(alarm_volume).state / 100.0f;
+                float ramp = id(timer_ringing) ? 1.0f : std::min(1.0f, (millis() - id(ring_started_ms)) / 30000.0f);
+                // Going past 0.75 overdrives the tone on purpose: that squares it off into the
+                // classic buzzy alarm sound and makes it louder. Starts softer, full after 30 seconds
+                float peak = 0.644f + 0.30f * target;
+                id(test_buzzer).set_gain(peak - 0.06f * (1.0f - ramp));
+            - rtttl.play:
+                rtttl: 'alarm:d=32,o=7,b=94:c,p,c,p,c,p,c,4p,c,p,c,p,c,p,c,4p,c,p,c,p,c,p,c'
+            - delay: 200ms
+            - wait_until:
+                condition:
+                  not:
+                    rtttl.is_playing:
+                timeout: 10s
+            - delay: 1200ms   # quiet gap so it can hear "stop"
+
+  # Silence the sound, put the volume back and start listening again
+  - id: silence_alarm
+    then:
+      - lambda: |-
+          id(alarm_ringing) = false;
+          id(timer_ringing) = false;
+          id(ringing_sensor).publish_state(false);
+      - script.stop: ring_alarm
+      - micro_wake_word.disable_model: stop_word
+      - rtttl.stop:
+      - delay: 500ms
+      - lambda: 'id(test_buzzer).set_gain(0.694f);'
+      - speaker.volume_set:
+          id: clock_speaker
+          volume: !lambda "return 0.494f + 0.40f * id(speaker_media_player).volume;"
+      - component.update: my_display
+      - script.execute: restart_mww
+
+  - id: snooze_alarm
+    then:
+      - if:
+          condition:
+            lambda: 'return id(alarm_ringing);'
+          then:
+            - lambda: |-
+                // A finished timer has nothing to snooze, so just stop it
+                if (!id(timer_ringing)) id(snooze_until) = (uint32_t) id(homeassistant_time).now().timestamp + (uint32_t) (id(snooze_minutes).state * 60);
+            - script.execute: silence_alarm
+
+  - id: stop_alarm
+    then:
+      - if:
+          condition:
+            lambda: 'return id(alarm_ringing) || id(snooze_until) > 0;'
+          then:
+            # Stopping a timer leaves a snoozed alarm alone
+            - lambda: 'if (!id(timer_ringing)) id(snooze_until) = 0;'
+            - script.execute: silence_alarm
+a434 2
+# KEY:  press = stop alarm (ringing or snoozed). Otherwise hold 1 second = mute
+# BOOT: tap = snooze while ringing, otherwise tap to talk (tap again to cancel)
+a435 22
+  - platform: template
+    name: "Plugged In (estimate)"
+    device_class: plug
+    entity_category: diagnostic
+    lambda: 'return id(on_power);'
+  # The time chip pulls this low when its alarm goes off
+  - platform: gpio
+    id: chip_int
+    internal: true
+    pin:
+      number: GPIO15
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+      allow_other_uses: true
+    on_press:
+      - lambda: |-
+          id(chip_alarm_fired) = true;
+          uint8_t control = 0;
+          if (id(board_time).read_byte(0x01, &control)) id(board_time).write_byte(0x01, (control & 0x07) | 0x80);
+          ESP_LOGI("chip", "The time chip's alarm went off");
+a437 6
+    id: ha_status
+  - platform: template
+    name: "Alarm Ringing"
+    id: ringing_sensor
+    icon: mdi:alarm-bell
+    lambda: 'return id(alarm_ringing);'
+a439 1
+    entity_category: diagnostic
+d446 3
+a448 22
+      - if:
+          condition:
+            lambda: 'return id(alarm_ringing);'
+          then:
+            - script.execute: snooze_alarm
+          else:
+            - if:
+                condition:
+                  voice_assistant.is_running:
+                then:
+                  # Already listening or answering: cancel it
+                  - voice_assistant.stop:
+                else:
+                  - mixer_speaker.apply_ducking:
+                      id: music_mixer_input
+                      decibel_reduction: 50   # silence music so the mic hears only you
+                      duration: 0.05s
+                  - media_player.speaker.play_on_device_media_file:
+                      media_file: wake_word_triggered_sound
+                      announcement: true
+                  - delay: 300ms
+                  - voice_assistant.start:
+a450 2
+    id: button_key
+    entity_category: diagnostic
+a454 3
+      allow_other_uses: true
+    filters:
+      - delayed_on: 20ms
+d456 1
+a456 15
+      - lambda: 'id(key_stopped_alarm) = id(alarm_ringing) || id(snooze_until) > 0;'
+      - if:
+          condition:
+            lambda: 'return id(key_stopped_alarm);'
+          then:
+            - script.execute: stop_alarm
+    on_multi_click:
+      - timing:
+          - ON for at least 1s
+        then:
+          - if:
+              condition:
+                lambda: 'return !id(key_stopped_alarm);'
+              then:
+                - switch.toggle: mute_switch
+a461 1
+    entity_category: config
+a466 22
+  - platform: template
+    name: "Snooze Alarm"
+    icon: mdi:alarm-snooze
+    on_press:
+      - script.execute: snooze_alarm
+  - platform: template
+    name: "Stop Alarm"
+    icon: mdi:alarm-off
+    on_press:
+      - script.execute: stop_alarm
+  - platform: template
+    name: "Test Alarm"
+    icon: mdi:alarm-bell
+    entity_category: diagnostic
+    on_press:
+      - script.execute: start_alarm
+  - platform: template
+    name: "Hardware Test"
+    icon: mdi:clipboard-check-outline
+    entity_category: diagnostic
+    on_press:
+      - script.execute: hardware_test
+a476 60
+  - platform: template
+    name: "Echo Cancelling"
+    id: echo_cancelling
+    icon: mdi:ear-hearing
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - lambda: 'id(aec).set_diagnostic_raw_slot(-1);'
+    on_turn_off:
+      - lambda: 'id(aec).set_diagnostic_raw_slot(0);'   # the plain microphone, to compare
+  - platform: template
+    name: "Live Screen When Plugged In"
+    id: live_screen
+    icon: mdi:monitor-shimmer
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    name: "Battery Saver"
+    id: battery_saver
+    icon: mdi:battery-heart-variant
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    name: "Alarm"
+    id: alarm_enabled
+    icon: mdi:alarm
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - component.update: my_display
+    on_turn_off:
+      - script.execute: stop_alarm
+      - component.update: my_display
+
+  - platform: template
+    name: "One-time Alarm"
+    id: once_enabled
+    icon: mdi:alarm-plus
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - component.update: my_display
+    on_turn_off:
+      - component.update: my_display
+
+  # Skips the regular alarm once, then switches itself off
+  - platform: template
+    name: "Skip Next Alarm"
+    id: skip_next
+    icon: mdi:alarm-off
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - component.update: my_display
+    on_turn_off:
+      - component.update: my_display
+
+a478 1
+    entity_category: config
+d492 3
+a494 1
+      - component.update: my_display
+d496 8
+a503 2
+      - script.execute: start_wake_word
+      - component.update: my_display
+a506 1
+    entity_category: config
+d512 6
+a517 1
+      - script.execute: start_wake_word
+a522 1
+    entity_category: config
+a524 1
+    restore_mode: RESTORE_DEFAULT_OFF   # remembered after a restart
+a538 55
+    name: "Temperature Correction"
+    id: temp_fix
+    icon: mdi:thermometer-lines
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: -14.5
+    min_value: -30
+    max_value: 5
+    step: 0.5
+    unit_of_measurement: "°F"
+    mode: box
+    on_value:
+      - component.update: shtc3_sensor
+
+  - platform: template
+    name: "Mic Gain"
+    id: mic_gain_setting
+    entity_category: config
+    icon: mdi:microphone-plus
+    unit_of_measurement: dB
+    min_value: 18
+    max_value: 36
+    step: 3
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+    on_value:
+      # Only the two microphones, not the copy of the speaker
+      - lambda: |-
+          id(es7210_adc).set_channel_gain(0, x);
+          id(es7210_adc).set_channel_gain(1, x);
+  - platform: template
+    name: "Alarm Volume"
+    entity_category: config
+    id: alarm_volume
+    icon: mdi:volume-high
+    min_value: 20
+    max_value: 100
+    step: 5
+    initial_value: 80
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "Snooze Minutes"
+    entity_category: config
+    id: snooze_minutes
+    icon: mdi:alarm-snooze
+    min_value: 1
+    max_value: 30
+    step: 1
+    initial_value: 9
+    optimistic: true
+    restore_value: true
+  - platform: template
+a539 1
+    entity_category: config
+d556 2
+a557 1
+# Top: date and temperature. Middle: big clock. Bottom: alarm or voice status.
+d569 1
+a569 1
+    data_rate: 10MHz   # the same as Waveshare's own firmware; keeps redraws short
+d573 5
+a577 7
+      auto now = id(homeassistant_time).now();
+      bool ringing = id(alarm_ringing);
+      int look = id(clock_style).active_index().value_or(0);  // 0 radio, 1 watch, 2 desktop, 3 sunset
+      bool invert = id(is_inverted) == ringing;  // light on black, and black on light while ringing
+      if (look == 1 || look == 2) invert = !invert;  // these two are dark on light, and swap while ringing
+      auto bg = invert ? COLOR_ON : COLOR_OFF;
+      auto fg = invert ? COLOR_OFF : COLOR_ON;
+d580 1
+a580 10
+      it.fill(bg);
+      // Plugged in, the colon blinks once a second. A space is as wide as a colon in this font
+      const char *colon = id(live) && now.is_valid() && now.second % 2 ? " " : ":";
+      auto finish = [&]() {
+        if (id(live)) {
+          id(my_display).high_power_mode();
+        } else {
+          id(my_display).low_power_mode();
+        }
+      };
+d582 16
+a597 12
+      // --- Battery saver: this stays on the screen while the clock sleeps ---
+      if (id(going_to_sleep)) {
+        id(find_next_alarm).execute();
+        it.print(200, 40, id(medium), fg, TextAlign::TOP_CENTER, "Battery saver");
+        it.print(200, 96, id(small), fg, TextAlign::TOP_CENTER, "Sleeping until the alarm");
+        if (id(next_alarm) >= 0) {
+          int ah = id(next_alarm) / 60 % 24;
+          it.printf(200, 140, id(seg_mid), fg, TextAlign::TOP_CENTER, "%d:%02d", ah % 12 == 0 ? 12 : ah % 12, id(next_alarm) % 60);
+        }
+        it.print(200, 236, id(small), fg, TextAlign::TOP_CENTER, "Plug in, or press KEY to wake");
+        id(my_display).low_power_mode();
+        return;
+d600 2
+a601 51
+      // --- Helpers for the song screens ---
+      bool music = id(music_on) && !id(music_title).state.empty() && !ringing && now.is_valid();
+      // Drop a leading disc-track number such as "01-02 "
+      std::string song = id(music_title).state;
+      if (song.size() > 6 && isdigit(song[0]) && isdigit(song[1]) && song[2] == '-' && isdigit(song[3]) && isdigit(song[4]) &&
+          song[5] == ' ')
+        song = song.substr(6);
+      auto width = [&](const std::string &t, display::BaseFont *font) {
+        int x1, y1, w, h;
+        it.get_text_bounds(0, 0, t.c_str(), font, TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
+        return w;
+      };
+      // Draw text split over a few lines, ending in "..." when it does not fit. Returns the next y
+      auto wrap = [&](int x, int y, std::string t, display::BaseFont *font, int room, int lines, int line_height) {
+        while (!t.empty() && lines-- > 0) {
+          std::string line = t;
+          t.clear();
+          if (width(line, font) > room) {
+            size_t best = std::string::npos;
+            for (size_t i = line.find(' '); lines > 0 && i != std::string::npos; i = line.find(' ', i + 1)) {
+              if (width(line.substr(0, i), font) > room) break;
+              best = i;
+            }
+            if (best != std::string::npos) {
+              t = line.substr(best + 1);
+              line = line.substr(0, best);
+            } else {
+              // No space to split at: break the word, or end with "..." on the last line
+              const char *tail = lines > 0 ? "" : "...";
+              std::string full = line;
+              while (line.size() > 1 && width(line + tail, font) > room) {
+                while (line.size() > 1 && (line.back() & 0xC0) == 0x80) line.pop_back();  // whole accented letters
+                line.pop_back();
+              }
+              if (lines > 0) t = full.substr(line.size());
+              line += tail;
+            }
+          }
+          it.print(x, y, font, fg, TextAlign::TOP_LEFT, line.c_str());
+          y += line_height;
+        }
+        return y;
+      };
+      // Dark dots stay dark whichever way round the display is
+      auto cover = [&](int left, int top, int n, const std::vector<uint8_t> &bits) {
+        for (int y = 0; !bits.empty() && y < n; y++)
+          for (int x = 0; x < n; x++)
+            it.draw_pixel_at(left + x, top + y, (bits[(y * n + x) / 8] & (0x80 >> (x % 8))) ? COLOR_ON : COLOR_OFF);
+        if (bits.empty()) it.print(left + n / 2, top + n / 2, id(icons), fg, TextAlign::CENTER, "\U000F075A");
+        it.rectangle(left - 1, top - 1, n + 2, n + 2, fg);
+      };
+d603 2
+a604 7
+      // --- Bedside radio look: helpers ---
+      int h12 = now.hour % 12 == 0 ? 12 : now.hour % 12;
+      bool pm = now.hour >= 12;
+      auto upper = [](std::string t) {
+        for (auto &ch : t) ch = toupper(ch);
+        return t;
+      };
+d606 5
+a610 36
+      // --- What every look needs to know ---
+      id(find_next_alarm).execute();
+      int next_min = id(next_alarm);
+      std::string voice = id(voice_status).state;
+      bool talking = voice == "Listening" || voice == "Processing" || voice == "Error";
+      const char *voice_text = voice == "Listening" ? "LISTENING..." : (voice == "Processing" ? "THINKING..." : "VOICE ERROR");
+      const char *day_names[] = {"SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"};
+      bool snoozing = id(snooze_until) > 0;
+      int alarm_min = -1, days_ahead = 0;
+      if (snoozing) {
+        auto until = ESPTime::from_epoch_local(id(snooze_until));
+        alarm_min = until.hour * 60 + until.minute;
+      } else if (next_min >= 0) {
+        days_ahead = next_min / 1440;
+        alarm_min = next_min % 1440;
+      }
+      std::string alarm_day = days_ahead == 0 ? "TODAY" : day_names[(now.day_of_week - 1 + days_ahead) % 7];
+      char alarm_text[8] = "--:--";
+      if (alarm_min >= 0) snprintf(alarm_text, sizeof(alarm_text), "%d:%02d", alarm_min / 60 % 12 == 0 ? 12 : alarm_min / 60 % 12, alarm_min % 60);
+      const char *alarm_half = alarm_min < 0 ? "" : alarm_min < 720 ? "AM" : "PM";
+      char time_text[8] = "--:--";
+      if (now.is_valid()) snprintf(time_text, sizeof(time_text), "%d:%02d", h12, now.minute);
+      char room[8] = "";
+      if (id(rlcd_temp).has_state()) snprintf(room, sizeof(room), "%.0f", id(rlcd_temp).state * 9 / 5 + 32);
+      char timer_text[16] = "";
+      if (id(timer_left) >= 0 && !ringing) {
+        if (id(live)) {
+          snprintf(timer_text, sizeof(timer_text), "%d:%02d", id(timer_left) / 60, id(timer_left) % 60);
+        } else if (id(timer_left) > 60) {
+          snprintf(timer_text, sizeof(timer_text), "%d MIN", (id(timer_left) + 59) / 60);
+        } else {
+          snprintf(timer_text, sizeof(timer_text), "%d SEC", (id(timer_left) + 4) / 5 * 5);
+        }
+      }
+      char timer_more[8] = "";
+      if (id(timer_count) > 1) snprintf(timer_more, sizeof(timer_more), " +%d", std::min(id(timer_count) - 1, 99));
+d612 21
+a632 10
+      // --- Something new started: large cover and title for a few seconds ---
+      if (music && id(big_until) > 0) {
+        it.print(12, 14, id(small), fg, TextAlign::TOP_LEFT, "NOW PLAYING");
+        it.printf(358, 12, id(seg_small), fg, TextAlign::TOP_RIGHT, "%d%s%02d", h12, colon, now.minute);
+        it.print(388, 31, id(tiny), fg, TextAlign::TOP_RIGHT, pm ? "PM" : "AM");
+        cover(12, 60, 216, id(art_big));
+        int y = wrap(242, 56, song, id(song_font), 148, 5, 31);
+        wrap(242, y + 8, id(music_artist).state, id(small_light), 148, 2, 26);
+        finish();
+        return;
+d635 4
+a638 78
+      // =====================================================================
+      // Look 1: Digital watch
+      // =====================================================================
+      if (look == 1) {
+        // Seven-segment text with the unlit segments showing faintly behind it
+        auto lcd = [&](int x, int y, display::BaseFont *font, const std::string &t) {
+          std::string all = t;
+          for (auto &ch : all)
+            ch = ch == ':' || ch == ' ' ? ':' : ch == '-' ? '-' : '8';  // a blinked-off colon keeps its place
+          int x1, y1, w, h;
+          it.get_text_bounds(x, y, all.c_str(), font, TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
+          it.print(x, y, font, fg, TextAlign::TOP_LEFT, all.c_str());
+          for (int py = y1; py < y1 + h; py++)
+            for (int px = x1; px < x1 + w; px++)
+              if ((px + 2 * py) % 5) it.draw_pixel_at(px, py, bg);
+          it.print(x, y, font, fg, TextAlign::TOP_LEFT, t.c_str());
+        };
+        auto badge = [&](int x, int y, int w, int h, bool on, const char *t) {
+          if (on) it.filled_rectangle(x + 1, y, w - 2, h, fg);
+          if (on) it.filled_rectangle(x, y + 1, w, h - 2, fg);
+          it.print(x + w / 2, y + h / 2, id(watch_font), on ? bg : fg, TextAlign::CENTER, t);
+        };
+        for (int i = 0; i < 3; i++) {  // rounded frame
+          it.horizontal_line(17, 5 + i, 366, fg);
+          it.horizontal_line(17, 292 + i, 366, fg);
+          it.vertical_line(5 + i, 17, 266, fg);
+          it.vertical_line(392 + i, 17, 266, fg);
+        }
+        for (int y = 0; y < 12; y++)
+          for (int x = 0; x < 12; x++) {
+            int d = (11 - x) * (11 - x) + (11 - y) * (11 - y);
+            if (d > 156 || d < 90) continue;
+            it.draw_pixel_at(5 + x, 5 + y, fg);
+            it.draw_pixel_at(394 - x, 5 + y, fg);
+            it.draw_pixel_at(5 + x, 294 - y, fg);
+            it.draw_pixel_at(394 - x, 294 - y, fg);
+          }
+        std::string digits = !now.is_valid() ? "--:--" : (h12 < 10 ? "!" : "") + std::string(time_text);
+        if (id(live) && now.is_valid() && now.second % 2) digits[digits.find(':')] = ' ';
+        if (music) {
+          cover(20, 20, 144, id(art_bits));
+          lcd(174, 22, id(seg_mid), digits);
+          it.print(382, 90, id(watch_font), fg, TextAlign::TOP_RIGHT, pm ? "PM" : "AM");
+          int y = wrap(176, 106, song, id(small), 206, 2, 25);
+          wrap(176, y + 1, id(music_artist).state, id(small_light), 206, 1, 25);
+        } else {
+          for (int i = 0; i < 7; i++) badge(20 + i * 36, 20, 32, 21, now.is_valid() && now.day_of_week == i + 1, std::string(day_names[i]).substr(0, 2).c_str());
+          if (now.is_valid()) it.printf(380, 22, id(watch_font), fg, TextAlign::TOP_RIGHT, "%d-%02d", now.month, now.day_of_month);
+          it.filled_rectangle(20, 50, 360, 2, fg);
+          if (now.is_valid()) it.print(380, 57, id(watch_font), fg, TextAlign::TOP_RIGHT, pm ? "PM" : "AM");
+          lcd(24, 80, id(seg_big), digits);
+        }
+        int ix = 18;
+        if (id(mute_switch).state) {
+          it.print(ix, 186, id(icons), fg, TextAlign::TOP_LEFT, "\U000F036D");
+          ix += 40;
+        }
+        if (!id(ha_status).state) it.print(ix, 186, id(icons), fg, TextAlign::TOP_LEFT, "\U000F05AA");
+        if (timer_text[0]) it.printf(380, 191, id(small), fg, TextAlign::TOP_RIGHT, "TIMER %s%s", timer_text, timer_more);
+        it.filled_rectangle(20, 222, 360, 2, fg);
+        if (ringing) {
+          it.print(200, 225, id(medium), fg, TextAlign::TOP_CENTER, id(timer_ringing) ? "TIMER DONE!" : "WAKE UP!");
+          it.print(200, 262, id(small), fg, TextAlign::TOP_CENTER, id(timer_ringing) ? "Say \"stop\" or press KEY" : "KEY or \"stop\"   BOOT: snooze");
+        } else if (talking) {
+          it.print(200, 257, id(medium), fg, TextAlign::CENTER, voice_text);
+        } else {
+          badge(20, 236, 46, 19, alarm_min >= 0, "ALM");
+          it.print(43, 260, id(watch_font), fg, TextAlign::TOP_CENTER,
+                   alarm_min < 0 ? "OFF" : snoozing ? "SNZ" : days_ahead == 0 ? "TODAY" : alarm_day.substr(0, 3).c_str());
+          lcd(74, 238, id(seg_small), alarm_min < 0 ? "--:--" : (strlen(alarm_text) < 5 ? "!" : "") + std::string(alarm_text));
+          it.print(202, 258, id(watch_font), fg, TextAlign::TOP_LEFT, alarm_half);
+          it.filled_rectangle(246, 234, 2, 48, fg);
+          it.print(260, 236, id(watch_font), fg, TextAlign::TOP_LEFT, "ROOM");
+          it.print(260, 260, id(watch_font), fg, TextAlign::TOP_LEFT, "°F");
+          if (room[0]) lcd(316, 238, id(seg_small), room);
+        }
+        finish();
+        return;
+d641 2
+a642 244
+      // =====================================================================
+      // Look 2: Old desktop
+      // =====================================================================
+      if (look == 2) {
+        for (int y = 24; y < 300; y++)
+          for (int x = y & 1; x < 400; x += 2) it.draw_pixel_at(x, y, fg);
+        it.horizontal_line(0, 23, 400, fg);
+        auto window = [&](int x, int y, int w, int h, const std::string &title) {
+          it.filled_rectangle(x + 4, y + 4, w, h, fg);  // shadow
+          it.filled_rectangle(x, y, w, h, bg);
+          it.rectangle(x, y, w, h, fg);
+          it.rectangle(x + 1, y + 1, w - 2, h - 2, fg);
+          for (int q = y + 6; q < y + 20; q += 3) it.horizontal_line(x + 5, q, w - 10, fg);
+          int tw = width(title, id(desk_font));
+          it.filled_rectangle(x + w / 2 - tw / 2 - 6, y + 3, tw + 12, 18, bg);
+          it.print(x + w / 2, y + 12, id(desk_font), fg, TextAlign::CENTER, title.c_str());
+          it.filled_rectangle(x + 9, y + 4, 15, 16, bg);
+          it.rectangle(x + 11, y + 6, 11, 12, fg);
+          it.filled_rectangle(x, y + 22, w, 2, fg);
+        };
+        std::string menu = "File";
+        if (id(mute_switch).state) menu += "  Mic off";
+        if (!id(ha_status).state) menu += "  Offline";
+        if (menu.size() == 4) menu = "File   Alarm   Music";
+        it.print(12, 11, id(desk_font), fg, TextAlign::CENTER_LEFT, menu.c_str());
+        if (room[0]) it.printf(390, 11, id(desk_font), fg, TextAlign::CENTER_RIGHT, "%s F", room);
+
+        int low = 204;  // where the lower windows start
+        if (music) {
+          low = 218;
+          window(8, 30, 380, 178, "Now playing");
+          cover(16, 59, 144, id(art_bits));
+          it.printf(172, 56, id(desk_mid), fg, TextAlign::TOP_LEFT, "%s %s", time_text, pm ? "PM" : "AM");
+          int y = wrap(172, 104, song, id(small), 206, 2, 25);
+          wrap(172, y + 2, id(music_artist).state, id(small_light), 206, 1, 25);
+        } else {
+          window(20, 38, 356, 150, now.is_valid() ? now.strftime("%A, %b ") + std::to_string(now.day_of_month) : "Clock");
+          it.print(188, 117, id(desk_big), fg, TextAlign::CENTER, time_text);
+          if (now.is_valid()) it.print(368, 176, id(desk_font), fg, TextAlign::CENTER_RIGHT, pm ? "PM" : "AM");
+        }
+        int tall = 292 - low;
+        if (ringing) {
+          window(20, 196, 356, 94, id(timer_ringing) ? "Timer" : "Alarm");
+          it.print(198, 238, id(desk_mid), fg, TextAlign::CENTER, id(timer_ringing) ? "TIMER DONE!" : "WAKE UP!");
+          it.print(198, 270, id(small), fg, TextAlign::CENTER, id(timer_ringing) ? "Say \"stop\" or press KEY" : "KEY or \"stop\"   BOOT: snooze");
+        } else if (talking) {
+          window(20, low, 356, tall, "Voice");
+          it.print(198, low + 23 + (tall - 23) / 2, id(desk_mid), fg, TextAlign::CENTER, voice_text);
+        } else {
+          window(176, low, 212, tall, alarm_min < 0 ? "Alarm" : snoozing ? "Snooze" : days_ahead == 0 ? "Wake today" : "Wake " + alarm_day.substr(0, 3));
+          it.printf(282, low + 23 + (tall - 23) / 2, id(desk_mid), fg, TextAlign::CENTER, "%s%s%s", alarm_min < 0 ? "OFF" : alarm_text, alarm_min < 0 ? "" : " ", alarm_half);
+          if (timer_text[0]) {
+            window(10, low, 154, tall, std::string("Timer") + timer_more);
+            it.print(87, low + 23 + (tall - 23) / 2, id(desk_mid), fg, TextAlign::CENTER, timer_text);
+          } else {  // a little computer
+            int cy = low + (tall - 68) / 2;
+            it.filled_rectangle(48, cy, 54, 42, bg);
+            it.rectangle(48, cy, 54, 42, fg);
+            it.rectangle(49, cy + 1, 52, 40, fg);
+            it.rectangle(55, cy + 6, 40, 27, fg);
+            it.filled_rectangle(60, cy + 42, 30, 7, fg);
+            it.filled_rectangle(40, cy + 52, 70, 17, bg);
+            it.print(75, cy + 60, id(desk_font), fg, TextAlign::CENTER, "Music");
+          }
+        }
+        finish();
+        return;
+      }
+
+      // =====================================================================
+      // Look 3: Sunset drive
+      // =====================================================================
+      if (look == 3) {
+        // The scene never changes, so work it out once and keep it in the extra memory. A set bit is a light dot
+        static uint8_t *scene = nullptr;
+        if (scene == nullptr) {
+          RAMAllocator<uint8_t> ram;
+          scene = ram.allocate(400 * 300 / 8);
+          if (scene != nullptr) {
+            memset(scene, 0, 400 * 300 / 8);
+            static const uint8_t DOTS[8][8] = {{0, 32, 8, 40, 2, 34, 10, 42}, {48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38}, {60, 28, 52, 20, 62, 30, 54, 22},
+                                               {3, 35, 11, 43, 1, 33, 9, 41}, {51, 19, 59, 27, 49, 17, 57, 25}, {15, 47, 7, 39, 13, 45, 5, 37}, {63, 31, 55, 23, 61, 29, 53, 21}};
+            auto dot = [&](int x, int y, bool on) {
+              if (x < 0 || y < 0 || x > 399 || y > 299) return;
+              uint8_t bit = 0x80 >> (x % 8);
+              if (on) scene[(y * 400 + x) / 8] |= bit; else scene[(y * 400 + x) / 8] &= ~bit;
+            };
+            uint32_t seed = 11;
+            auto pick = [&](int from, int to) {
+              seed = seed * 1103515245u + 12345u;
+              return from + (int) ((seed >> 16) % (to - from));
+            };
+            for (int y = 0; y < 176; y++) {  // sky, brighter towards the horizon
+              float glow = 0.1f * powf(y / 170.0f, 2.2f);
+              for (int x = 0; x < 400; x++) dot(x, y, glow > DOTS[y % 8][x % 8] / 64.0f + 1 / 128.0f);
+            }
+            for (int i = 0; i < 60; i++) {
+              int x = pick(3, 397), y = pick(3, 127), big = pick(0, 4) == 0 ? 2 : 0;
+              for (int k = -big; k <= big; k++) {
+                dot(x + k, y, true);
+                dot(x, y + k, true);
+              }
+            }
+            for (int y = 58; y < 176; y++)  // striped sun
+              for (int x = 108; x < 293; x++)
+                if ((x - 200) * (x - 200) + (y - 150) * (y - 150) < 92 * 92) dot(x, y, y <= 104 || (y - 104) % 12 >= (y - 104) / 9.0f);
+            for (int y = 175; y < 300; y++) {  // road grid
+              float gap = 16 + (y - 176) * 0.62f;
+              for (int k = -14; k <= 14; k++) dot((int) roundf(200 + k * gap), y, y > 175);
+            }
+            for (int k = 0; k < 10; k++) {
+              int y = k == 0 ? 175 : (int) roundf(176 + 2.2f * powf(k, 1.95f));
+              for (int x = 0; x < 400; x++) dot(x, y, true);
+            }
+          }
+        }
+        for (int y = music ? 175 : 0; scene != nullptr && y < 300; y++)
+          for (int i = 0; i < 50; i++)
+            for (uint8_t b = scene[y * 50 + i], x = 0; b; b <<= 1, x++)
+              if (b & 0x80) it.draw_pixel_at(i * 8 + x, y, fg);
+        // Text with an outline, so it reads on top of the scene
+        auto outlined = [&](int x, int y, display::BaseFont *font, TextAlign align, const char *t, int r, Color edge, Color inside) {
+          for (int a = 0; a < 12; a++) it.print(x + (int) roundf(r * cosf(a * 0.5236f)), y + (int) roundf(r * sinf(a * 0.5236f)), font, edge, align, t);
+          for (int a = 0; a < 4 && r > 2; a++) it.print(x + (a == 0) * 2 - (a == 1) * 2, y + (a == 2) * 2 - (a == 3) * 2, font, edge, align, t);
+          it.print(x, y, font, inside, align, t);
+        };
+        if (music) {
+          cover(12, 14, 144, id(art_bits));
+          it.print(170, 8, id(drive_mid), fg, TextAlign::TOP_LEFT, time_text);
+          it.print(388, 34, id(drive_small), fg, TextAlign::TOP_RIGHT, pm ? "PM" : "AM");
+          int y = wrap(172, 74, song, id(small), 216, 2, 25);
+          wrap(172, y + 2, id(music_artist).state, id(small_light), 216, 1, 25);
+        } else {
+          if (now.is_valid()) outlined(12, 8, id(drive_small), TextAlign::TOP_LEFT, (upper(now.strftime("%a ")) + std::to_string(now.day_of_month)).c_str(), 3, bg, fg);
+          if (room[0]) outlined(388, 8, id(drive_small), TextAlign::TOP_RIGHT, (std::string(room) + "°").c_str(), 3, bg, fg);
+          outlined(200, 72, id(drive_big), TextAlign::CENTER, time_text, 5, fg, bg);
+          if (now.is_valid()) outlined(390, 118, id(drive_small), TextAlign::TOP_RIGHT, pm ? "PM" : "AM", 4, bg, fg);
+        }
+        int ix = 8;
+        auto status = [&](const char *icon) {
+          it.filled_rectangle(ix, 181, 38, 38, bg);
+          it.print(ix + 2, 183, id(icons), fg, TextAlign::TOP_LEFT, icon);
+          ix += 42;
+        };
+        if (id(mute_switch).state) status("\U000F036D");
+        if (!id(ha_status).state) status("\U000F05AA");
+        if (timer_text[0]) outlined(390, 188, id(drive_small), TextAlign::TOP_RIGHT, (std::string("TIMER ") + timer_text + timer_more).c_str(), 5, bg, fg);
+        if (ringing) {
+          outlined(200, 232, id(drive_font), TextAlign::CENTER, id(timer_ringing) ? "TIMER DONE!" : "WAKE UP!", 6, bg, fg);
+          outlined(200, 270, id(drive_small), TextAlign::CENTER, id(timer_ringing) ? "KEY: STOP" : "KEY: STOP   BOOT: SNOOZE", 5, bg, fg);
+        } else if (talking) {
+          outlined(200, 268, id(drive_font), TextAlign::CENTER, voice_text, 6, bg, fg);
+        } else {
+          std::string wake = "ALARM OFF";
+          if (alarm_min >= 0) wake = std::string(snoozing ? "SNOOZE " : "WAKE ") + (days_ahead > 1 ? alarm_day.substr(0, 3) + " " : "") + alarm_text + " " + alarm_half;
+          outlined(200, 268, id(drive_font), TextAlign::CENTER, wake.c_str(), 6, bg, fg);
+        }
+        finish();
+        return;
+      }
+
+      // =====================================================================
+      // Look 0: Bedside radio
+      // =====================================================================
+      // --- Middle: big digits, or smaller ones next to the song that is playing ---
+      int icon_x = 48;
+      if (music) {
+        const int left = 172;  // text column, right of the 144 px cover
+        icon_x = 12;
+        cover(12, 14, 144, id(art_bits));
+        it.printf(left, 14, id(seg_mid), fg, TextAlign::TOP_LEFT, h12 < 10 ? "!%d%s%02d" : "%d%s%02d", h12, colon, now.minute);
+        it.print(388, 81, id(tiny), fg, TextAlign::TOP_RIGHT, pm ? "PM" : "AM");
+        int y = wrap(left, 96, song, id(small), 388 - left, 2, 25);
+        wrap(left, y + 2, id(music_artist).state, id(small_light), 388 - left, 1, 25);
+      } else {
+        if (now.is_valid()) {
+          it.print(200, 16, id(small), fg, TextAlign::TOP_CENTER, upper(now.strftime("%A")).c_str());
+          it.printf(24, 56, id(seg_big), fg, TextAlign::TOP_LEFT, h12 < 10 ? "!%d%s%02d" : "%d%s%02d", h12, colon, now.minute);
+        } else {
+          it.print(24, 56, id(seg_big), fg, TextAlign::TOP_LEFT, "--:--");
+        }
+        if (now.is_valid()) it.print(8, 56, id(small), fg, TextAlign::TOP_LEFT, pm ? "PM" : "AM");
+      }
+
+      // --- Status icons ---
+      if (id(mute_switch).state) {
+        it.print(icon_x, 169, id(icons), fg, TextAlign::TOP_LEFT, "\U000F036D");
+        icon_x += 42;
+      }
+      if (!id(ha_status).state) {
+        it.print(icon_x, 169, id(icons), fg, TextAlign::TOP_LEFT, "\U000F05AA");
+      }
+
+      // --- Voice timer countdown ---
+      if (id(timer_left) >= 0 && !ringing) {
+        char more[16] = "";
+        if (id(timer_count) > 1) snprintf(more, sizeof(more), " +%d", id(timer_count) - 1);
+        if (id(live)) {
+          it.printf(388, 176, id(small), fg, TextAlign::TOP_RIGHT, "TIMER %d:%02d%s", id(timer_left) / 60, id(timer_left) % 60, more);
+        } else if (id(timer_left) > 60) {
+          it.printf(388, 176, id(small), fg, TextAlign::TOP_RIGHT, "TIMER %d MIN%s", (id(timer_left) + 59) / 60, more);
+        } else {
+          it.printf(388, 176, id(small), fg, TextAlign::TOP_RIGHT, "TIMER %d SEC%s", (id(timer_left) + 4) / 5 * 5, more);
+        }
+      }
+
+      it.filled_rectangle(12, 207, 376, 2, fg);
+
+      // --- Bottom row ---
+      if (ringing) {
+        it.print(200, 216, id(medium), fg, TextAlign::TOP_CENTER, id(timer_ringing) ? "TIMER DONE!" : "WAKE UP!");
+        it.print(200, 260, id(small), fg, TextAlign::TOP_CENTER, id(timer_ringing) ? "Say \"stop\" or press KEY" : "KEY or \"stop\"   BOOT: snooze");
+      } else if (voice == "Listening" || voice == "Processing" || voice == "Error") {
+        it.print(200, 254, id(medium), fg, TextAlign::CENTER,
+                 voice == "Listening" ? "LISTENING..." : (voice == "Processing" ? "THINKING..." : "VOICE ERROR"));
+      } else {
+        // Left: next alarm or snooze
+        std::string label = "ALARM OFF";
+        if (snoozing) {
+          label = "SNOOZE TO";
+        } else if (next_min >= 0) {
+          label = "WAKE " + (days_ahead == 1 ? std::string("TOMORROW") : alarm_day);
+        }
+        it.print(14, 218, id(tiny), fg, TextAlign::TOP_LEFT, label.c_str());
+        char text[8] = "--:--";
+        if (alarm_min >= 0) {
+          int ah = alarm_min / 60;
+          snprintf(text, sizeof(text), "%d:%02d", ah % 12 == 0 ? 12 : ah % 12, alarm_min % 60);
+          it.print(14 + width(ah % 12 == 0 || ah % 12 > 9 ? "00:00" : "0:00", id(seg_small)) + 8, 261, id(tiny), fg, TextAlign::TOP_LEFT, ah < 12 ? "AM" : "PM");
+        }
+        it.print(14, 242, id(seg_small), fg, TextAlign::TOP_LEFT, text);
+
+        // Middle and right: date and room temperature
+        if (now.is_valid()) {
+          it.print(180, 218, id(tiny), fg, TextAlign::TOP_LEFT, "DATE");
+          it.printf(180, 242, id(seg_small), fg, TextAlign::TOP_LEFT, "%d-%02d", now.month, now.day_of_month);
+        }
+        if (id(rlcd_temp).has_state()) {
+          it.print(388, 218, id(tiny), fg, TextAlign::TOP_RIGHT, "ROOM °F");
+          it.printf(388, 242, id(seg_small), fg, TextAlign::TOP_RIGHT, "%.0f", id(rlcd_temp).state * 9 / 5 + 32);
+        }
+      }
+
+      finish();

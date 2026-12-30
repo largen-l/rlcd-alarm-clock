@@ -1,0 +1,70 @@
+views:
+  - title: Clock
+    path: clock
+    icon: mdi:alarm
+    type: sections
+    max_columns: 3
+    sections:
+      # ---------- Alarm ----------
+      - type: grid
+        cards:
+          - type: heading
+            heading: Alarm
+            icon: mdi:alarm
+          - type: tile
+            entity: switch.bedroom_alarm_clock_alarm
+            name: Regular alarm
+            color: amber
+            tap_action:
+              action: toggle
+          - type: tile
+            entity: time.bedroom_alarm_clock_alarm_time
+            name: Time
+            color: amber
+          - type: tile
+            entity: select.bedroom_alarm_clock_alarm_days
+            name: Days
+            color: amber
+          - type: tile
+            entity: switch.bedroom_alarm_clock_skip_next_alarm
+            name: Skip next
+            color: red
+            tap_action:
+              action: toggle
+          - type: tile
+            entity: switch.bedroom_alarm_clock_one_time_alarm
+            name: One-time alarm
+            color: deep-purple
+            tap_action:
+              action: toggle
+          - type: tile
+            entity: time.bedroom_alarm_clock_one_time_alarm_time
+            name: One-time at
+            color: deep-purple
+          # Only shown while the alarm is ringing
+          - type: tile
+            entity: button.bedroom_alarm_clock_stop_alarm
+            name: Stop alarm
+            color: red
+            grid_options:
+              columns: full
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.bedroom_alarm_clock_stop_alarm
+            visibility:
+              - condition: state
+                entity: binary_sensor.bedroom_alarm_clock_alarm_ringing
+                state: "on"
+
+      # ---------- Music ----------
+      - type: grid
+        cards:
+          - type: heading
+            heading: Music
+            icon: mdi:music
+          - type: media-control
+            entity: media_player.bedroom_alarm_clock_2   # the Music Assistant player
+            grid_options:
+              columns: full

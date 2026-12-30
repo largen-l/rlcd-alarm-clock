@@ -1,0 +1,21 @@
+alias: Play from Spotify by voice
+description: Say "play Sweden on Spotify". Needs a Music Assistant user called spotify that only has the Spotify source.
+triggers:
+  - trigger: conversation
+    command:
+      - "play {query} (on|from|using) spotify"
+actions:
+  - action: music_assistant.play_media
+    target:
+      entity_id: media_player.bedroom_alarm_clock_2
+    data:
+      username: spotify
+      enqueue: replace
+      media_id: >-
+        {% set q = trigger.slots.query | trim %}
+        {% set parts = q.rsplit(' by ', 1) %}
+        {% if parts | length == 2 and parts[1] | lower != 'me' %}{{ parts[1] }} - {{ parts[0] }}{% else %}{{ q }}{% endif %}
+  - set_conversation_response: >-
+      {% set q = trigger.slots.query | trim %}
+      {{ ['Playing ' ~ q ~ ' from Spotify', 'Okay, ' ~ q ~ ' on Spotify', 'Here is ' ~ q ~ ' from Spotify', 'Sure, ' ~ q ~ ' from Spotify', 'Coming up on Spotify, ' ~ q] | random }}
+mode: restart

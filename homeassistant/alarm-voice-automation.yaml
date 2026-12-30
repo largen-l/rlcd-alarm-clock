@@ -1,0 +1,176 @@
+alias: Bedroom alarm by voice
+mode: single
+triggers:
+- trigger: conversation
+  id: set
+  command:
+  - set [an|my|the|a] [regular|one time] alarm (for|to|at) {when}
+  - wake me [up] at {when}
+- trigger: conversation
+  id: 'on'
+  command:
+  - (turn on|enable) [my|the] [regular|weekday] alarm
+  - turn [my|the] [regular|weekday] alarm on
+- trigger: conversation
+  id: 'off'
+  command:
+  - (turn off|cancel|disable|delete|remove|stop|clear) [all] [of] [my|the|that|this] (alarm|alarms)
+  - (turn off|cancel|disable|delete|remove|clear) [my|the|that|this] {which} (alarm|alarms)
+  - (turn off|cancel|disable|delete|remove|clear) [my|the|that|this] (alarm|alarms) (for|at|set for) {which}
+  - turn [my|the|that|this] (alarm|alarms) off
+  - turn [my|the|that|this] {which} (alarm|alarms) off
+  - (cancel|delete|undo) (that|it)
+  - (that's|thats|that is|that was) [the] (wrong|not right) [time|alarm]
+  - wrong (time|alarm)
+- trigger: conversation
+  id: skip
+  command:
+  - skip [my|the] [next] alarm [tomorrow]
+  - skip (tomorrows|tomorrow's) alarm
+- trigger: conversation
+  id: unskip
+  command:
+  - (don't|dont|do not) skip [my|the] [next] alarm [tomorrow]
+- trigger: conversation
+  id: ask
+  command:
+  - (when|what time) is my [next] alarm [set] [for]
+  - is my alarm (on|set)
+  - what alarms (do i have|are set)
+actions:
+- choose:
+  - conditions:
+    - condition: trigger
+      id: set
+    sequence:
+    - variables:
+        alarm_at: '{%- set ns = namespace(t='' '' ~ (trigger.slots.when | lower | replace(''.'', '''') | replace('':'', '''')) ~ '' '') -%} {%- for w, n in [(''forty five'',''45''),(''fifteen'',''15''),(''twenty'',''20''),(''thirty'',''30''),(''forty'',''40''),(''fifty'',''50''),(''eleven'',''11''),(''twelve'',''12''),(''ten'',''10''),(''one'',''1''),(''two'',''2''),(''three'',''3''),(''four'',''4''),(''five'',''5''),(''six'',''6''),(''seven'',''7''),(''eight'',''8''),(''nine'',''9''),(''noon'',''12 pm''),(''midnight'',''12 am'')] -%} {%- set ns.t = ns.t | regex_replace(''\\b'' ~ w ~ ''\\b'', n) -%} {%- endfor -%} {%- set n = ns.t | regex_findall(''\\d+'') | map(''int'') | list -%} {%- set pm = ns.t | regex_search(''\\d* ?p ?m\\b|evening|afternoon|tonight'') -%} {%- set am = ns.t | regex_search(''\\d* ?a ?m\\b|morning'') -%} {%- if not n -%}bad {%- else -%} {%- set h = n[0] // 100 if n[0] >= 100 else n[0] -%} {%- set m = n[0] % 100 if n[0] >= 100 else (n[1] if n | length > 1 else 0) -%} {%- if h > 23 or m > 59 -%}bad {%- else -%} {%- if pm and h < 12 -%}{%- set h = h + 12 -%} {%- elif am and h == 12 -%}{%- set h = 0 -%} {%- elif not am and not pm and 1 <= h <= 12 -%} {%- set cur = now().hour * 60 + now().minute -%} {%- set early = (h % 12) * 60 + m -%} {%- set h = h % 12 if (early - cur - 1) % 1440 < (early + 720 - cur - 1) % 1440 else h % 12 + 12 -%} {%- endif -%} {{ ''%02d:%02d:00'' | format(h, m) }} {%- endif -%} {%- endif -%}'
+        alarm_days: '{%- set t = trigger.slots.when | lower -%}{{ ''Weekdays'' if ''weekday'' in t else ''Weekends'' if ''weekend'' in t else ''Every day'' if t | regex_search(''every ?day|daily|every morning'') else ''Once'' }}'
+    - if:
+      - condition: template
+        value_template: '{{ alarm_at == ''bad'' }}'
+      then:
+      - set_conversation_response: '{{ ["Sorry, I didn''t catch the time. Your alarms haven''t changed.", "I missed the time there, so I haven''t changed anything.", "What time was that? Nothing has changed yet.", "I couldn''t make out the time. Your alarms are the same as before."] | random }}'
+      - stop: No time understood
+    - if:
+      - condition: template
+        value_template: '{{ alarm_days == ''Once'' }}'
+      then:
+      - action: time.set_value
+        target:
+          entity_id: time.bedroom_alarm_clock_one_time_alarm_time
+        data:
+          time: '{{ alarm_at }}'
+      - action: switch.turn_on
+        target:
+          entity_id: switch.bedroom_alarm_clock_one_time_alarm
+      - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- set t = say(alarm_at) -%}{{ [''One-time alarm set for '' ~ t, ''Okay, one-time alarm at '' ~ t, "Got it. I''ll wake you once at " ~ t, ''Done. A one-time alarm for '' ~ t, "Sure, I''ll ring once at " ~ t, ''You got it. One-time alarm, '' ~ t] | random }}{%- if now().hour >= 21 or now().hour < 3 -%}{{ ['''', '''', '' Sleep well.'', '' Good night.'', '' Sweet dreams.''] | random }}{%- endif -%}'
+      else:
+      - action: time.set_value
+        target:
+          entity_id: time.bedroom_alarm_clock_alarm_time
+        data:
+          time: '{{ alarm_at }}'
+      - action: select.select_option
+        target:
+          entity_id: select.bedroom_alarm_clock_alarm_days
+        data:
+          option: '{{ alarm_days }}'
+      - action: switch.turn_off
+        target:
+          entity_id: switch.bedroom_alarm_clock_skip_next_alarm
+      - action: switch.turn_on
+        target:
+          entity_id: switch.bedroom_alarm_clock_alarm
+      - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- macro on_days(d) -%}{{ {''Every day'':''every day'',''Weekdays'':''on weekdays'',''Weekends'':''on weekends''}.get(d, d) }}{%- endmacro -%}{%- set t = say(alarm_at) ~ '' '' ~ on_days(alarm_days) -%}{{ [''Alarm set for '' ~ t ~ ''.'', ''Okay, regular alarm at '' ~ t ~ ''.'', "Got it. I''ll wake you at " ~ t ~ ''.'', ''Done. Your regular alarm is now '' ~ t ~ ''.'', "Sure, I''ll ring at " ~ t ~ ''.''] | random }}{%- if now().hour >= 21 or now().hour < 3 -%}{{ ['''', '''', '' Sleep well.'', '' Good night.'', '' Sweet dreams.''] | random }}{%- endif -%}'
+  - conditions:
+    - condition: trigger
+      id: 'on'
+    sequence:
+    - action: switch.turn_on
+      target:
+        entity_id: switch.bedroom_alarm_clock_alarm
+    - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- macro on_days(d) -%}{{ {''Every day'':''every day'',''Weekdays'':''on weekdays'',''Weekends'':''on weekends''}.get(d, d) }}{%- endmacro -%}{%- set r = say(states(''time.bedroom_alarm_clock_alarm_time'')) -%}{%- set d = on_days(states(''select.bedroom_alarm_clock_alarm_days'')) -%}{{ [''Alarm on for '' ~ r ~ '' '' ~ d ~ ''.'', ''Your regular alarm is on, '' ~ r ~ '' '' ~ d ~ ''.'', "Okay, it''s back on for " ~ r ~ '' '' ~ d ~ ''.'', "Done. I''ll ring at " ~ r ~ '' '' ~ d ~ ''.''] | random }}'
+  - conditions:
+    - condition: trigger
+      id: 'off'
+    sequence:
+    - variables:
+        cancel: '{%- set s = trigger.sentence | lower | replace(''.'', '''') | replace('':'', '''') | replace(''-'', '' '') -%}{%- set one = is_state(''switch.bedroom_alarm_clock_one_time_alarm'',''on'') -%}{%- set reg = is_state(''switch.bedroom_alarm_clock_alarm'',''on'') -%}{%- set recent = one and (now() - max(states.switch.bedroom_alarm_clock_one_time_alarm.last_changed, states.time.bedroom_alarm_clock_one_time_alarm_time.last_changed)).total_seconds() < 600 -%}{%- set asks_one = s | regex_search(''one ?time|once'') -%}{%- set ns = namespace(t='' '' ~ (s | regex_replace(''one ?time'', '''')) ~ '' '') -%}{%- for w, n in [(''forty five'',''45''),(''fifteen'',''15''),(''twenty'',''20''),(''thirty'',''30''),(''forty'',''40''),(''fifty'',''50''),(''eleven'',''11''),(''twelve'',''12''),(''ten'',''10''),(''one'',''1''),(''two'',''2''),(''three'',''3''),(''four'',''4''),(''five'',''5''),(''six'',''6''),(''seven'',''7''),(''eight'',''8''),(''nine'',''9''),(''noon'',''12 pm''),(''midnight'',''12 am'')] -%} {%- set ns.t = ns.t | regex_replace(''\\b'' ~ w ~ ''\\b'', n) -%} {%- endfor -%}{%- set n = ns.t | regex_findall(''\\d+'') | map(''int'') | list -%}{%- set ns.t = -1 -%}{%- if n -%}{%- set ns.t = ((n[0] // 100 if n[0] >= 100 else n[0]) * 60 + (n[0] % 100 if n[0] >= 100 else (n[1] if n | length > 1 else 0))) % 720 -%}{%- endif -%}{%- set o = states(''time.bedroom_alarm_clock_one_time_alarm_time'') -%}{%- set r = states(''time.bedroom_alarm_clock_alarm_time'') -%}{%- set om = (o[:2] | int(0) * 60 + o[3:5] | int(0)) % 720 -%}{%- set rm = (r[:2] | int(0) * 60 + r[3:5] | int(0)) % 720 -%}{%- if is_state(''binary_sensor.bedroom_alarm_clock_alarm_ringing'',''on'') -%}ringing{%- elif s | regex_search(''\\b(all|both|every|alarms)\\b'') -%}all{%- elif not one and not reg -%}none{%- elif s | regex_search(''regular|weekday|weekend|daily'') -%}{{ ''regular'' if reg else ''unknown'' }}{%- elif asks_one -%}{{ ''one'' if one else ''unknown'' }}{%- elif ns.t >= 0 -%}{{ ''one'' if one and ns.t == om else ''regular'' if reg and ns.t == rm else ''one'' if recent else ''unknown'' }}{%- elif not s | regex_search(''alarm'') or s | regex_search(''wrong|right'') -%}{{ ''one'' if recent else ''unknown'' }}{%- elif s | regex_search(''(cancel|off|disable|delete|remove|stop|clear) *(my|the|that|this)? *alarm( off)?$|turn *(my|the|that|this)? *alarm off'') -%}{{ ''one'' if one else ''regular'' }}{%- elif s | regex_search(''last|new|other|wrong'') -%}{{ ''one'' if one else ''unknown'' }}{%- else -%}unknown{%- endif -%}'
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ cancel == ''ringing'' }}'
+        sequence:
+        - action: button.press
+          target:
+            entity_id: button.bedroom_alarm_clock_stop_alarm
+        - set_conversation_response: '{{ [''Stopped.'', ''Alarm off.'', ''Okay, stopped.'', "It''s off.", ''Good morning.'' if 4 <= now().hour < 11 else ''All quiet.''] | random }}'
+      - conditions:
+        - condition: template
+          value_template: '{{ cancel == ''all'' }}'
+        sequence:
+        - action: switch.turn_off
+          target:
+            entity_id:
+            - switch.bedroom_alarm_clock_alarm
+            - switch.bedroom_alarm_clock_one_time_alarm
+        - set_conversation_response: '{{ [''All alarms are off.'', "Okay, every alarm is off.", ''Done. No alarms are set now.'', "All off. I won''t wake you."] | random }}'
+      - conditions:
+        - condition: template
+          value_template: '{{ cancel == ''none'' }}'
+        sequence:
+        - set_conversation_response: '{{ [''You have no alarms set.'', ''There are no alarms on.'', "Nothing to cancel. No alarms are set.", ''All your alarms are already off.''] | random }}'
+      - conditions:
+        - condition: template
+          value_template: '{{ cancel == ''one'' }}'
+        sequence:
+        - action: switch.turn_off
+          target:
+            entity_id: switch.bedroom_alarm_clock_one_time_alarm
+        - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- set o = say(states(''time.bedroom_alarm_clock_one_time_alarm_time'')) -%}{%- set r = say(states(''time.bedroom_alarm_clock_alarm_time'')) -%}{%- set reg = is_state(''switch.bedroom_alarm_clock_alarm'',''on'') -%}{{ [''Cancelled the one-time alarm for '' ~ o, "Okay, I''ve cancelled the one-time alarm at " ~ o, ''Done. No more one-time alarm at '' ~ o, "Got it, I''ve dropped the one-time alarm for " ~ o, "Sure, I won''t ring at " ~ o] | random }}{%- if reg -%}{{ ['' Your regular alarm is still on for '' ~ r, '' You still have your regular alarm at '' ~ r, '' The regular one still rings at '' ~ r] | random }}{%- endif -%}'
+      - conditions:
+        - condition: template
+          value_template: '{{ cancel == ''regular'' }}'
+        sequence:
+        - action: switch.turn_off
+          target:
+            entity_id: switch.bedroom_alarm_clock_alarm
+        - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- set o = say(states(''time.bedroom_alarm_clock_one_time_alarm_time'')) -%}{%- set r = say(states(''time.bedroom_alarm_clock_alarm_time'')) -%}{%- set one = is_state(''switch.bedroom_alarm_clock_one_time_alarm'',''on'') -%}{{ [''Your regular alarm for '' ~ r ~ '' is off.'', "Okay, the regular " ~ r ~ '' alarm is off.'', ''Done. I turned off your regular '' ~ r ~ '' alarm.'', ''Got it. The regular alarm at '' ~ r ~ '' is off now.''] | random }}{%- if one -%}{{ ['' Your one-time alarm is still on for '' ~ o, '' You still have a one-time alarm at '' ~ o, '' The one-time alarm still rings at '' ~ o] | random }}{%- endif -%}'
+      default:
+      - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- set o = say(states(''time.bedroom_alarm_clock_one_time_alarm_time'')) -%}{%- set r = say(states(''time.bedroom_alarm_clock_alarm_time'')) -%}{%- set one = is_state(''switch.bedroom_alarm_clock_one_time_alarm'',''on'') -%}{%- set reg = is_state(''switch.bedroom_alarm_clock_alarm'',''on'') -%}{{ ["I''m not sure which alarm you mean, so nothing changed. ", "I couldn''t match that to an alarm, so I left everything alone. ", "Which alarm? I haven''t changed anything. "] | random }}{%- if one and reg -%}You have a one-time alarm at {{ o }} and a regular alarm at {{ r }}{%- elif one -%}You have a one-time alarm at {{ o }}{%- elif reg -%}You have a regular alarm at {{ r }}{%- else -%}You have no alarms set.{%- endif -%}'
+  - conditions:
+    - condition: trigger
+      id: skip
+    sequence:
+    - variables:
+        skip_result: '{%- set d = states(''select.bedroom_alarm_clock_alarm_days'') -%}{%- set t = states(''time.bedroom_alarm_clock_alarm_time'') -%}{%- set ns = namespace(x=99) -%}{%- for i in range(9) -%}{%- set w = (now().weekday() + i) % 7 -%}{%- if ns.x == 99 and (d == ''Every day'' or (d == ''Weekdays'' and w < 5) or (d == ''Weekends'' and w > 4)) and (i > 0 or t[:5] > now().strftime(''%H:%M'')) -%}{%- set ns.x = i -%}{%- endif -%}{%- endfor -%}{%- if not is_state(''switch.bedroom_alarm_clock_alarm'',''on'') or ns.x == 99 -%}none{%- elif ''tomorrow'' in trigger.sentence | lower and ns.x > 1 -%}not_tomorrow{%- else -%}{{ ''today'' if ns.x == 0 else ''tomorrow'' if ns.x == 1 else [''Monday'',''Tuesday'',''Wednesday'',''Thursday'',''Friday'',''Saturday'',''Sunday''][(now().weekday() + ns.x) % 7] }}{%- endif -%}'
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ skip_result == ''none'' }}'
+        sequence:
+        - set_conversation_response: '{{ ["Your regular alarm isn''t on.", "There''s nothing to skip. Your regular alarm is off.", "Your regular alarm is already off."] | random }}'
+      - conditions:
+        - condition: template
+          value_template: '{{ skip_result == ''not_tomorrow'' }}'
+        sequence:
+        - set_conversation_response: '{{ ["Your regular alarm doesn''t ring tomorrow, so there''s nothing to skip.", "No need. Your regular alarm isn''t due tomorrow.", "Your regular alarm already has tomorrow off."] | random }}'
+      default:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.bedroom_alarm_clock_skip_next_alarm
+      - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- set r = say(states(''time.bedroom_alarm_clock_alarm_time'')) -%}{%- set when = skip_result if skip_result in [''today'',''tomorrow''] else ''on '' ~ skip_result -%}{{ [''Skipping the '' ~ r ~ '' alarm '' ~ when ~ ''.'', ''Okay, no '' ~ r ~ '' alarm '' ~ when ~ ''.'', "Got it. I''ll skip the " ~ r ~ '' alarm '' ~ when ~ ''.'', ''Done. The '' ~ r ~ " alarm won''t ring " ~ when ~ ''.''] | random }}'
+  - conditions:
+    - condition: trigger
+      id: unskip
+    sequence:
+    - action: switch.turn_off
+      target:
+        entity_id: switch.bedroom_alarm_clock_skip_next_alarm
+    - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- set r = say(states(''time.bedroom_alarm_clock_alarm_time'')) -%}{{ [''Okay, your '' ~ r ~ '' alarm will ring as normal.'', ''Got it, your '' ~ r ~ '' alarm is back to normal.'', ''No skipping. Your '' ~ r ~ '' alarm will ring as usual.'', ''Sure, the '' ~ r ~ '' alarm stays on.''] | random }}'
+  - conditions:
+    - condition: trigger
+      id: ask
+    sequence:
+    - set_conversation_response: '{%- macro say(t) -%}{%- set h = t[:2] | int(0) -%}{%- set m = t[3:5] | int(0) -%}{{ h % 12 or 12 }}{{ '''' if m == 0 else '' oh '' ~ m if m < 10 else '' '' ~ m }} {{ ''A.M.'' if h < 12 else ''P.M.'' }}{%- endmacro -%}{%- macro on_days(d) -%}{{ {''Every day'':''every day'',''Weekdays'':''on weekdays'',''Weekends'':''on weekends''}.get(d, d) }}{%- endmacro -%}{%- set o = say(states(''time.bedroom_alarm_clock_one_time_alarm_time'')) -%}{%- set r = say(states(''time.bedroom_alarm_clock_alarm_time'')) -%}{%- set d = on_days(states(''select.bedroom_alarm_clock_alarm_days'')) -%}{%- set one = is_state(''switch.bedroom_alarm_clock_one_time_alarm'',''on'') -%}{%- set reg = is_state(''switch.bedroom_alarm_clock_alarm'',''on'') -%}{%- set sk = '', skipping the next one'' if is_state(''switch.bedroom_alarm_clock_skip_next_alarm'',''on'') else '''' -%}{%- if one -%}{{ [''One-time alarm at '' ~ o, ''You have a one-time alarm at '' ~ o, ''Your one-time alarm rings at '' ~ o] | random }} {% endif -%}{%- if reg -%}{{ [''Regular alarm at '' ~ r, ''Your regular alarm is set for '' ~ r, ''Your regular alarm rings at '' ~ r] | random }} {{ d }}{{ sk }}.{%- endif -%}{%- if not one and not reg -%}{{ [''You have no alarms set.'', ''No alarms are on.'', ''Nothing is set right now.''] | random }}{%- endif -%}'
