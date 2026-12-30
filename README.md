@@ -42,20 +42,19 @@ You need:
 - **ESPHome 2026.11 or later.**
 - For music, Music Assistant and its Home Assistant integration.
 
-1. Build the configuration. It needs only Python 3.8 or later:
-   ```
-   python3 firmware/build.py
-   ```
-   This writes two files into `firmware/`. [Why there is a build step](#why-is-there-a-build-step)
-2. Copy [the one you want](#which-file) into your ESPHome folder and add the entries in
-   [`secrets.example.yaml`](firmware/secrets.example.yaml) to your `secrets.yaml`.
-3. In the `substitutions` part, set your time zone and your Home Assistant address. Leave `music_player` for now.
-4. Install it over USB the first time. Later installs can go over Wi-Fi. Then add the clock in Home Assistant under
-   **Settings > Devices & services**, where it should be discovered.
-   For music, add it as a player in Music Assistant too, put that player's entity in `music_player` and install again.
-5. Check the temperature against another thermometer. The board warms its own sensor, so change **Temperature
-   Correction** in Home Assistant until they match. A case makes it read higher.
-6. Press **Test Alarm** and make sure it is loud enough before you rely on it.
+**[Step-by-step guide: install with Home Assistant and ESPHome Device Builder](docs/INSTALL.md)**
+
+If you already know ESPHome:
+
+1. Run `python3 firmware/build.py`. It writes two files into `firmware/`. [Why there is a build step](#why-is-there-a-build-step)
+2. Put [the one you want](#which-file) in your ESPHome folder, and the entries from
+   [`secrets.example.yaml`](firmware/secrets.example.yaml) in your `secrets.yaml`.
+3. In `substitutions`, set your time zone, Home Assistant address and Music Assistant player.
+4. Install it over USB the first time, then add it in Home Assistant.
+5. Press **Test Alarm** and make sure it is loud enough before you rely on it.
+
+The board warms its own temperature sensor. Change **Temperature Correction** in Home Assistant until it matches another
+thermometer. A case makes it read higher.
 
 The screen uses Fahrenheit, a 12-hour clock and month-day dates. There is no setting for these yet; you would change
 the `display` part.
