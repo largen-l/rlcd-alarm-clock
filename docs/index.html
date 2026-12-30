@@ -129,7 +129,7 @@ async function build(version, settings) {
 }
 
 function readSettings() {
-  const tz = $("tz").value.trim(), ha = $("ha").value.trim().replace(/\/+$/, ""), mp = $("mp").value.trim();
+  const tz = $("tz").value.trim(), ha = $("ha").value.trim().replace(/\/+$/, ""), mp = $("mp").value.trim() || $("mp").defaultValue;
   const wrong = (id, message) => { $(id).focus(); throw new Error(message); };
   try { if (!/^[\w+\-\/]+$/.test(tz)) throw 0; new Intl.DateTimeFormat("en", {timeZone: tz}); } catch { wrong("tz", "That time zone isn't recognised. It should look like America/New_York."); }
   if (!/^https?:\/\/[\w.\-\[\]:]+$/.test(ha)) wrong("ha", "The Home Assistant address should look like http://homeassistant.local:8123");

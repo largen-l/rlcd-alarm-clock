@@ -21,12 +21,11 @@ If you already have it, update it. The clock needs ESPHome **2026.11 or later**.
 
 ## 2. Make the firmware file
 
-1. On this project's GitHub page, choose **Code > Download ZIP** and unpack it on your computer.
-2. In the unpacked folder, open `docs`, then `index.html`. It opens in your browser.
-3. Choose a version, check your time zone and Home Assistant address, and choose **Download firmware file**.
+1. Open the **[firmware page](https://largen-l.github.io/rlcd-alarm-clock/)** in your browser.
+2. Choose a version, check your time zone and Home Assistant address, and choose **Download firmware file**.
    Keep the page open for the next step.
 
-If you prefer a terminal, `python3 firmware/build.py` makes both files in the `firmware` folder. You then set
+If you prefer a terminal, download this project and run `python3 firmware/build.py`. It makes both files in the `firmware` folder. You then set
 `timezone` and `ha_url` under `substitutions:` yourself.
 
 [Why this step exists](../README.md#why-is-there-a-build-step)
@@ -97,7 +96,7 @@ also needs a Music Assistant user named exactly `spotify` that can only use Spot
 
 ## Update it later
 
-1. Download this project again and repeat step 2, with your own player name if you changed it. Keep your old secrets.
+1. Repeat step 2, with your own player name if you changed it. Keep your old secrets.
 2. In the builder, replace the old configuration with it, **Save**, and choose **Install > On the network**.
 
 Your alarms and settings are kept.

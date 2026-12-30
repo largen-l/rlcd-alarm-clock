@@ -42,11 +42,12 @@ You need:
 - **ESPHome 2026.11 or later.**
 - For music, Music Assistant and its Home Assistant integration.
 
-**[Step-by-step guide: install with Home Assistant and ESPHome Device Builder](docs/INSTALL.md)**
+**[Make your firmware file](https://largen-l.github.io/rlcd-alarm-clock/)** in your browser, then follow the
+**[step-by-step guide](docs/INSTALL.md)** to install it with Home Assistant and ESPHome Device Builder.
 
 If you already know ESPHome:
 
-1. Open `docs/index.html` from a downloaded copy to make your file, or run `python3 firmware/build.py`. [Why there is a build step](#why-is-there-a-build-step)
+1. [Make your firmware file](https://largen-l.github.io/rlcd-alarm-clock/) in the browser, or run `python3 firmware/build.py`. [Why there is a build step](#why-is-there-a-build-step)
 2. Put [the one you want](#which-file) in your ESPHome folder, and the entries from
    [`secrets.example.yaml`](firmware/secrets.example.yaml) in your `secrets.yaml`.
 3. In `substitutions`, set your time zone, Home Assistant address and Music Assistant player.
@@ -99,7 +100,7 @@ turned down for one 3D printed case. Load either in Music Assistant's equaliser.
 
 The clock began as [Jorgen Steen's ESPHome configuration](https://github.com/JorgenSteen/waveshare_esp_rlcd) for this
 board, and about a fifth of the finished file still matches it. That project has no licence, so this one does not
-redistribute it. `build.py`, or the page in `docs/index.html`, downloads his file from his repository, at a fixed version, checks it, and applies the
+redistribute it. `build.py`, or the [firmware page](https://largen-l.github.io/rlcd-alarm-clock/), downloads his file from his repository, at a fixed version, checks it, and applies the
 changes in `changes.rcs` and `changes-simple.rcs`, which hold line numbers and the lines this
 project adds. A few of his short lines appear there too, because they moved. If he adds an open licence,
 the finished file can go straight in here.
